@@ -30,7 +30,8 @@ jobs:
           cache: true
 
       - name: Generate platform folders (web)
-        run: flutter create . --platforms=web --project-name sockflow_app
+        run: |
+          flutter create . --platforms=web --project-name sockflow_app
           rm -f test/widget_test.dart
 
       - name: Install packages
