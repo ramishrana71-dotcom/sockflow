@@ -1,0 +1,177 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sockflow_app/store.dart';
+import 'package:sockflow_app/util.dart';
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('dozen <-> pair conversion', () async {
+    expect(dozenToPairs(5), 60);
+    expect(dozenToPairs(100), 1200);
+    expect(dozenToPairs(2.5), 30);
+    expect(pairsToDozen(120), 10);
+  });
+
+  Future<AppStore> seeded() async {
+    final s = AppStore();
+    await s.saveCustomer(name: 'ZAS Textile');
+    await s.addProduction(
+      date: DateTime(2026, 12, 14),
+      article: 'Ankle',
+      machine: '01',
+      totalPairs: 600,
+      acceptedPairs: 540,
+      defectivePairs: 60,
+    );
+    return s;
+  }
+
+  test('production requires accepted + defective == total', () async {
+    final s = AppStore();
+    await expectLater(s.addProduction(
+        date: DateTime.now(),
+        article: 'Ankle',
+        machine: '1',
+        totalPairs: 100,
+        acceptedPairs: 50,
+        defectivePairs: 10,
+      ),
+      throwsA(isA<RuleError>()),
+    );
+  });
+
+  test('accepted pairs enter stock once', () async {
+    final s = await seeded();
+    expect(s.stockOf('ankle'), 540);
+    expect(s.totalStockPairs, 540);
+  });
+
+  test('dispatch deducts stock and rejects over-dispatch', () async {
+    final s = await seeded();
+    final c = s.customers.first;
+    await s.addDispatch(
+      customerId: c.id,
+      article: 'Ankle',
+      pairs: 240,
+      amount: 1000,
+      tracking: 'T1',
+      date: DateTime.now(),
+    );
+    expect(s.stockOf('Ankle'), 300);
+    await expectLater(s.addDispatch(
+        customerId: c.id,
+        article: 'Ankle',
+        pairs: 301,
+        amount: 1,
+        tracking: 'T2',
+        date: DateTime.now(),
+      ),
+      throwsA(isA<RuleError>()),
+    );
+    expect(s.stockOf('Ankle'), 300);
+  });
+
+  test('invoice numbers are unique', () async {
+    final s = await seeded();
+    final c = s.customers.first;
+    final a = await s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 12, amount: 1, tracking: '', date: DateTime.now());
+    final b = await s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 12, amount: 1, tracking: '', date: DateTime.now());
+    expect(a.invoiceNo == b.invoiceNo, isFalse);
+  });
+
+  test('order partial fulfilment', () async {
+    final s = await seeded();
+    final c = s.customers.first;
+    await s.addOrder(customerId: c.id, article: 'Ankle', pairs: 360, amount: 3600);
+    final o = s.orders.first;
+    await s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 120, amount: 1200, tracking: 'x', date: DateTime.now(), orderId: o.id);
+    expect(s.remainingForOrder(o), 240);
+    await expectLater(s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 300, amount: 1, tracking: 'x', date: DateTime.now(), orderId: o.id),
+      throwsA(isA<RuleError>()),
+    );
+  });
+
+  test('production cannot be deleted once its stock was dispatched', () async {
+    final s = await seeded();
+    final c = s.customers.first;
+    await s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 500, amount: 1, tracking: 'x', date: DateTime.now());
+    await expectLater(s.deleteProduction(s.productions.first.id), throwsA(isA<RuleError>()));
+  });
+
+  test('first account is Admin, next is GM; login checks password', () async {
+    final s = AppStore();
+    await s.register('salman', 'secret1');
+    expect(s.current!.isAdmin, isTrue);
+    await s.addGm('manager', 'secret2');
+    expect(s.users.last.role, 'GM');
+    await s.logout();
+    await expectLater(s.login('salman', 'wrong'), throwsA(isA<RuleError>()));
+    await s.login('salman', 'secret1');
+    expect(s.current!.username, 'salman');
+  });
+
+  test('login locks after 5 wrong passwords, even for the right password', () async {
+    final s = AppStore();
+    await s.register('salman', 'secret1');
+    await s.logout();
+    for (var i = 0; i < 4; i++) {
+      await expectLater(s.login('salman', 'bad$i'), throwsA(isA<RuleError>()));
+    }
+    // 5th wrong attempt triggers the lock
+    await expectLater(s.login('salman', 'bad'), throwsA(isA<RuleError>()));
+    expect(s.lockSecondsLeft('salman'), greaterThan(0));
+    await expectLater(s.login('salman', 'secret1'), throwsA(isA<RuleError>()));
+    expect(s.current, isNull);
+  });
+
+  test('lock expires and a correct password works again', () async {
+    final s = AppStore()..lockDuration = const Duration(milliseconds: 50);
+    await s.register('salman', 'secret1');
+    await s.logout();
+    for (var i = 0; i < 5; i++) {
+      await expectLater(s.login('salman', 'bad'), throwsA(isA<RuleError>()));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(s.lockSecondsLeft('salman'), 0);
+    await s.login('salman', 'secret1');
+    expect(s.current, isNotNull);
+  });
+
+  test('password strength score', () async {
+    expect(passwordScore(''), 0);
+    expect(passwordScore('abc'), 0);
+    expect(passwordScore('abcdef'), 1);
+    expect(passwordScore('Abcdef1234!'), 4);
+  });
+
+  test('manual stock: add, remove, and never below zero', () async {
+    final s = AppStore();
+    await s.addStockAdjustment(article: 'Sports', pairs: 1200, note: 'opening stock');
+    expect(s.stockOf('sports'), 1200);
+    await s.addStockAdjustment(article: 'sports', pairs: -200, note: 'damaged');
+    expect(s.stockOf('Sports'), 1000);
+    expect(s.stockItems.single.adjusted, 1000);
+    await expectLater(s.addStockAdjustment(article: 'Sports', pairs: -1001), throwsA(isA<RuleError>()));
+    await expectLater(s.addStockAdjustment(article: 'Sports', pairs: 0), throwsA(isA<RuleError>()));
+    expect(s.stockOf('Sports'), 1000);
+  });
+
+  test('manually added stock can be dispatched', () async {
+    final s = AppStore();
+    await s.saveCustomer(name: 'ZAS');
+    await s.addStockAdjustment(article: 'Lofer', pairs: 600);
+    await s.addDispatch(customerId: s.customers.first.id, article: 'Lofer', pairs: 600, amount: 10, tracking: '', date: DateTime.now());
+    expect(s.stockOf('Lofer'), 0);
+  });
+
+  test('only one Admin: a second Admin cannot be created', () async {
+    final s = AppStore();
+    expect(s.canCreateAdmin, isTrue);
+    await s.register('first@x.com', 'secret1');
+    expect(s.canCreateAdmin, isFalse);
+    await s.logout();
+    await expectLater(s.register('second@x.com', 'secret2'), throwsA(isA<RuleError>()));
+    expect(s.users.where((u) => u.isAdmin).length, 1);
+  });
+}

@@ -1,0 +1,349 @@
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'models.dart';
+import 'remote.dart';
+import 'store.dart' show RuleError;
+import 'util.dart';
+
+/// Real backend: Supabase Auth + Postgres (see supabase/schema.sql).
+class SupabaseRemote implements Remote {
+  SupabaseRemote({required String url, required String anonKey})
+      : _url = url,
+        _key = anonKey,
+        _c = Supabase.instance.client;
+
+  final String _url;
+  final String _key;
+  final SupabaseClient _c;
+
+  // ----------------------------------------------------------------- helpers
+  Future<T> _run<T>(Future<T> Function() f) async {
+    try {
+      return await f();
+    } on RuleError {
+      rethrow;
+    } on AuthException catch (e) {
+      throw RuleError(_authMessage(e));
+    } on PostgrestException catch (e) {
+      throw RuleError(_dbMessage(e));
+    } catch (e) {
+      throw RuleError('Network problem. Check your internet and try again. ($e)');
+    }
+  }
+
+  String _authMessage(AuthException e) {
+    final m = e.message;
+    if (m.toLowerCase().contains('already registered')) {
+      return 'This email is already registered.';
+    }
+    if (m.toLowerCase().contains('email not confirmed')) {
+      return 'Email not confirmed. In Supabase turn OFF "Confirm email" '
+          '(Authentication > Providers > Email).';
+    }
+    return m;
+  }
+
+  String _dbMessage(PostgrestException e) {
+    final m = e.message;
+    if (e.code == '23505' && m.contains('profiles_one_admin')) {
+      return 'An Admin already exists. Please log in.';
+    }
+    if (e.code == '23503') {
+      return 'This record is in use and cannot be deleted.';
+    }
+    if (e.code == '42501') return 'You do not have permission to do that.';
+    return m;
+  }
+
+  AppUser _user(Map<String, dynamic> r) => AppUser(
+        id: r['id'] as String,
+        username: r['email'] as String,
+        hash: '',
+        salt: '',
+        role: r['role'] as String,
+        createdAt: DateTime.parse(r['created_at'] as String),
+      );
+
+  Future<AppUser?> _profile(String id) async {
+    final row = await _c.from('profiles').select().eq('id', id).maybeSingle();
+    return row == null ? null : _user(row);
+  }
+
+  static String _d(DateTime d) => fmtDate(d);
+
+  // -------------------------------------------------------------------- auth
+  @override
+  Future<AppUser?> restoreSession() => _run(() async {
+        final u = _c.auth.currentUser;
+        if (u == null) return null;
+        try {
+          final p = await _profile(u.id);
+          if (p == null || p.role == 'Pending') {
+            await _c.auth.signOut();
+            return null;
+          }
+          return p;
+        } catch (_) {
+          await _c.auth.signOut();
+          return null;
+        }
+      });
+
+  @override
+  Future<bool> adminExists() => _run(() async {
+        final r = await _c.rpc('admin_exists');
+        return r == true;
+      });
+
+  @override
+  Future<AppUser> signIn(String email, String password) => _run(() async {
+        try {
+          await _c.auth.signInWithPassword(email: email, password: password);
+        } on AuthException catch (e) {
+          if (e.message.toLowerCase().contains('invalid login credentials')) {
+            throw AuthFailed('Invalid email or password.');
+          }
+          rethrow;
+        }
+        final u = _c.auth.currentUser;
+        if (u == null) throw RuleError('Login failed. Please try again.');
+        final p = await _profile(u.id);
+        if (p == null || p.role == 'Pending') {
+          await _c.auth.signOut();
+          throw RuleError('Your account is waiting for Admin approval.');
+        }
+        return p;
+      });
+
+  @override
+  Future<AppUser> signUpAdmin(String email, String password) => _run(() async {
+        final res = await _c.auth.signUp(email: email, password: password);
+        if (res.session == null || res.user == null) {
+          throw RuleError('Supabase has "Confirm email" turned ON. Turn it OFF in '
+              'Authentication > Providers > Email, then try again.');
+        }
+        final p = await _profile(res.user!.id);
+        if (p == null || p.role != 'Admin') {
+          await _c.auth.signOut();
+          throw RuleError('An Admin already exists. Please log in.');
+        }
+        return p;
+      });
+
+  @override
+  Future<void> signOut() => _run(() => _c.auth.signOut());
+
+  @override
+  Future<void> createStaff(String email, String password) => _run(() async {
+        // A separate, non-persistent client: signing the new GM up must not
+        // replace the Admin's own session.
+        final tmp = SupabaseClient(_url, _key);
+        try {
+          final res = await tmp.auth.signUp(email: email, password: password);
+          final id = res.user?.id;
+          if (id == null) throw RuleError('Could not create the account.');
+          await _c.rpc('set_user_role', params: {'p_id': id, 'p_role': 'GM'});
+        } finally {
+          await tmp.dispose();
+        }
+      });
+
+  @override
+  Future<void> removeUser(String id) =>
+      _run(() => _c.rpc('remove_user', params: {'p_id': id}));
+
+  // -------------------------------------------------------------------- load
+  @override
+  Future<RemoteData> loadAll({required bool includeUsers}) => _run(() async {
+        Future<List<Map<String, dynamic>>> rows(String t, {String? order, bool asc = false}) async {
+          final q = _c.from(t).select();
+          final r = order == null ? await q : await q.order(order, ascending: asc);
+          return List<Map<String, dynamic>>.from(r);
+        }
+
+        final materials = await rows('raw_materials', order: 'created_at', asc: true);
+        final customers = await rows('customers', order: 'created_at', asc: true);
+        final productions = await rows('productions', order: 'created_at');
+        final orders = await rows('orders', order: 'created_at');
+        final dispatches = await rows('dispatches', order: 'created_at');
+        final adj = await rows('stock_adjustments', order: 'created_at');
+        final act = List<Map<String, dynamic>>.from(
+            await _c.from('activity').select().order('id', ascending: false).limit(60));
+        final users = includeUsers ? await rows('profiles', order: 'created_at', asc: true) : <Map<String, dynamic>>[];
+        final biz = await _c.from('settings').select().eq('key', 'business_name').maybeSingle();
+
+        return RemoteData(
+          users: users.map(_user).toList(),
+          materials: materials
+              .map((r) => RawMaterial(
+                    id: r['id'] as String,
+                    name: r['name'] as String,
+                    qtyKg: (r['qty_kg'] as num).toDouble(),
+                    pricePerKg: (r['price_per_kg'] as num).toDouble(),
+                    by: (r['created_by_name'] ?? '') as String,
+                  ))
+              .toList(),
+          customers: customers
+              .map((r) => Customer(
+                    id: r['id'] as String,
+                    name: r['name'] as String,
+                    phone: (r['phone'] ?? '') as String,
+                    address: (r['address'] ?? '') as String,
+                    by: (r['created_by_name'] ?? '') as String,
+                  ))
+              .toList(),
+          productions: productions
+              .map((r) => Production(
+                    id: r['id'] as String,
+                    date: DateTime.parse(r['prod_date'] as String),
+                    article: r['article'] as String,
+                    machine: r['machine'] as String,
+                    totalPairs: r['total_pairs'] as int,
+                    acceptedPairs: r['accepted_pairs'] as int,
+                    defectivePairs: r['defective_pairs'] as int,
+                    transferred: (r['transferred'] ?? true) as bool,
+                    by: (r['created_by_name'] ?? '') as String,
+                  ))
+              .toList(),
+          orders: orders.map(_order).toList(),
+          dispatches: dispatches.map(_dispatch).toList(),
+          adjustments: adj
+              .map((r) => StockAdjustment(
+                    id: r['id'] as String,
+                    article: r['article'] as String,
+                    pairs: r['pairs'] as int,
+                    note: (r['note'] ?? '') as String,
+                    date: DateTime.parse(r['adj_date'] as String),
+                    by: (r['created_by_name'] ?? '') as String,
+                  ))
+              .toList(),
+          activity: act
+              .map((r) =>
+                  '${fmtDate(DateTime.parse(r['created_at'] as String).toLocal())}  ${r['message']}')
+              .toList(),
+          businessName: (biz?['value'] as String?) ?? 'GTA TEXTILES',
+        );
+      });
+
+  Order _order(Map<String, dynamic> r) => Order(
+        id: r['id'] as String,
+        customerId: r['customer_id'] as String,
+        customerName: r['customer_name'] as String,
+        article: r['article'] as String,
+        pairs: r['pairs'] as int,
+        amount: (r['amount'] as num).toDouble(),
+        date: DateTime.parse(r['order_date'] as String),
+        by: (r['created_by_name'] ?? '') as String,
+      );
+
+  Dispatch _dispatch(Map<String, dynamic> r) => Dispatch(
+        id: r['id'] as String,
+        invoiceNo: r['invoice_no'] as String,
+        tracking: (r['tracking'] ?? '') as String,
+        date: DateTime.parse(r['dispatch_date'] as String),
+        customerId: r['customer_id'] as String,
+        customerName: r['customer_name'] as String,
+        article: r['article'] as String,
+        pairs: r['pairs'] as int,
+        amount: (r['amount'] as num).toDouble(),
+        orderId: r['order_id'] as String?,
+        by: (r['created_by_name'] ?? '') as String,
+      );
+
+  // ------------------------------------------------------------------- write
+  @override
+  Future<void> saveMaterial(RawMaterial m) => _run(() => _c.from('raw_materials').upsert({
+        'id': m.id,
+        'name': m.name,
+        'qty_kg': m.qtyKg,
+        'price_per_kg': m.pricePerKg,
+      }));
+
+  @override
+  Future<void> deleteMaterial(String id) =>
+      _run(() => _c.from('raw_materials').delete().eq('id', id));
+
+  @override
+  Future<void> saveCustomer(Customer c) => _run(() => _c.from('customers').upsert({
+        'id': c.id,
+        'name': c.name,
+        'phone': c.phone,
+        'address': c.address,
+      }));
+
+  @override
+  Future<void> deleteCustomer(String id) =>
+      _run(() => _c.from('customers').delete().eq('id', id));
+
+  @override
+  Future<void> saveProduction(Production p) => _run(() => _c.from('productions').upsert({
+        'id': p.id,
+        'prod_date': _d(p.date),
+        'article': p.article,
+        'machine': p.machine,
+        'total_pairs': p.totalPairs,
+        'accepted_pairs': p.acceptedPairs,
+        'defective_pairs': p.defectivePairs,
+        'transferred': p.transferred,
+      }));
+
+  @override
+  Future<void> deleteProduction(String id) =>
+      _run(() => _c.from('productions').delete().eq('id', id));
+
+  @override
+  Future<void> saveOrder(Order o) => _run(() => _c.from('orders').upsert({
+        'id': o.id,
+        'customer_id': o.customerId,
+        'customer_name': o.customerName,
+        'article': o.article,
+        'pairs': o.pairs,
+        'amount': o.amount,
+        'order_date': _d(o.date),
+      }));
+
+  @override
+  Future<void> deleteOrder(String id) =>
+      _run(() => _c.from('orders').delete().eq('id', id));
+
+  @override
+  Future<void> saveAdjustment(StockAdjustment a) => _run(() => _c.from('stock_adjustments').upsert({
+        'id': a.id,
+        'article': a.article,
+        'pairs': a.pairs,
+        'note': a.note,
+        'adj_date': _d(a.date),
+      }));
+
+  @override
+  Future<Dispatch> createDispatch({
+    required String customerId,
+    required String article,
+    required int pairs,
+    required double amount,
+    required String tracking,
+    required DateTime date,
+    String? orderId,
+  }) =>
+      _run(() async {
+        final r = await _c.rpc('create_dispatch', params: {
+          'p_customer_id': customerId,
+          'p_article': article,
+          'p_pairs': pairs,
+          'p_amount': amount,
+          'p_tracking': tracking,
+          'p_date': _d(date),
+          'p_order_id': orderId,
+        });
+        final m = r is List ? r.first : r;
+        return _dispatch(Map<String, dynamic>.from(m as Map));
+      });
+
+  @override
+  Future<void> setBusinessName(String name) => _run(
+      () => _c.from('settings').upsert({'key': 'business_name', 'value': name}));
+
+  @override
+  Future<void> log(String message) =>
+      _run(() => _c.from('activity').insert({'message': message}));
+}

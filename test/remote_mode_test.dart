@@ -1,0 +1,122 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sockflow_app/store.dart';
+
+import 'fake_remote.dart';
+
+/// Same business rules, but with data on a (fake) shared server.
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  Future<AppStore> device(FakeServer srv) async {
+    final s = AppStore(remote: FakeRemote(srv));
+    await s.load();
+    return s;
+  }
+
+  test('first device creates THE Admin; nobody can create a second one', () async {
+    final srv = FakeServer();
+    final a = await device(srv);
+    expect(a.canCreateAdmin, isTrue);
+    await a.register('boss@sockflow.com', 'Secret12');
+    expect(a.current!.isAdmin, isTrue);
+
+    // another phone: the "create admin" option is gone, and forcing it fails
+    final b = await device(srv);
+    expect(b.canCreateAdmin, isFalse);
+    await expectLater(b.register('other@x.com', 'Secret12'), throwsA(isA<RuleError>()));
+    await expectLater(b.register('boss@sockflow.com', 'Secret12'), throwsA(isA<RuleError>()));
+    expect(srv.accounts.values.where((x) => x.role == 'Admin').length, 1);
+  });
+
+  test('the same email + password logs in again from any device', () async {
+    final srv = FakeServer();
+    final a = await device(srv);
+    await a.register('boss@sockflow.com', 'Secret12');
+    await a.logout();
+
+    final b = await device(srv);
+    await expectLater(b.login('boss@sockflow.com', 'wrong'), throwsA(isA<RuleError>()));
+    await b.login('boss@sockflow.com', 'Secret12');
+    expect(b.current!.username, 'boss@sockflow.com');
+    expect(b.isAdmin, isTrue);
+  });
+
+  test('data is shared between devices and stock rules hold', () async {
+    final srv = FakeServer();
+    final a = await device(srv);
+    await a.register('boss@sockflow.com', 'Secret12');
+    await a.saveCustomer(name: 'ZAS');
+    await a.addProduction(date: DateTime.now(), article: 'Ankle', machine: '1', totalPairs: 600, acceptedPairs: 600, defectivePairs: 0);
+    await a.addStockAdjustment(article: 'Ankle', pairs: 100, note: 'opening');
+    expect(a.stockOf('Ankle'), 700);
+
+    // second phone sees the same data after logging in
+    await a.addGm('gm@sockflow.com', 'Secret34');
+    final b = await device(srv);
+    await b.login('gm@sockflow.com', 'Secret34');
+    expect(b.isAdmin, isFalse);
+    expect(b.customers.single.name, 'ZAS');
+    expect(b.stockOf('Ankle'), 700);
+
+    // the GM dispatches; the Admin refreshes and sees reduced stock
+    final d = await b.addDispatch(customerId: b.customers.first.id, article: 'Ankle', pairs: 500, amount: 99, tracking: '', date: DateTime.now());
+    expect(d.invoiceNo, startsWith('INV-SRV'));
+    await a.reload();
+    expect(a.stockOf('Ankle'), 200);
+    await expectLater(a.addDispatch(customerId: a.customers.first.id, article: 'Ankle', pairs: 201, amount: 1, tracking: '', date: DateTime.now()), throwsA(isA<RuleError>()));
+
+    // a GM cannot create accounts
+    await expectLater(b.addGm('x@x.com', 'Secret56'), throwsA(isA<RuleError>()));
+  });
+
+  test('session restore keeps the user signed in on the same device', () async {
+    final srv = FakeServer();
+    final remote = FakeRemote(srv);
+    final a = AppStore(remote: remote);
+    await a.load();
+    await a.register('boss@sockflow.com', 'Secret12');
+
+    final again = AppStore(remote: remote); // app restarted, same device session
+    await again.load();
+    expect(again.current?.username, 'boss@sockflow.com');
+  });
+
+  test('logout clears business data from memory', () async {
+    final srv = FakeServer();
+    final a = await device(srv);
+    await a.register('boss@sockflow.com', 'Secret12');
+    await a.saveCustomer(name: 'ZAS');
+    await a.logout();
+    expect(a.customers, isEmpty);
+    expect(a.current, isNull);
+  });
+
+  test('Admin sees everything a GM enters, stamped with the GM name', () async {
+    final srv = FakeServer();
+    final admin = await device(srv);
+    await admin.register('boss@sockflow.com', 'Secret12');
+    await admin.saveCustomer(name: 'ZAS');
+    await admin.addGm('gm@sockflow.com', 'Secret34');
+
+    final gm = await device(srv);
+    await gm.login('gm@sockflow.com', 'Secret34');
+    await gm.addProduction(date: DateTime.now(), article: 'Ankle', machine: '1', totalPairs: 120, acceptedPairs: 100, defectivePairs: 20);
+    await gm.addOrder(customerId: gm.customers.first.id, article: 'Ankle', pairs: 60, amount: 900);
+    await gm.addStockAdjustment(article: 'Ankle', pairs: 12, note: 'opening');
+
+    await admin.reload(); // Admin pulls the latest from the server
+    expect(admin.productions.single.by, 'gm@sockflow.com');
+    expect(admin.orders.single.by, 'gm@sockflow.com');
+    expect(admin.adjustments.single.by, 'gm@sockflow.com');
+    expect(admin.customers.single.by, 'boss@sockflow.com');
+
+    final st = admin.statsFor('gm@sockflow.com');
+    expect(st.productions.length, 1);
+    expect(st.orders.length, 1);
+    expect(st.adjustments.length, 1);
+    expect(st.total, 3);
+    expect(admin.statsFor('boss@sockflow.com').customers, 1);
+    expect(srv.activity.any((a) => a.startsWith('gm@sockflow.com: ')), isTrue);
+  });
+}
