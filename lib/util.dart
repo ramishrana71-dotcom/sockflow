@@ -41,9 +41,18 @@ String trimNum(num n) {
   return s.replaceFirst(RegExp(r'\.?0+$'), '');
 }
 
-final Random _rnd = Random();
-String uid() =>
-    '${DateTime.now().microsecondsSinceEpoch}${_rnd.nextInt(9999).toString().padLeft(4, '0')}';
+final Random _rnd = Random.secure();
+
+/// A random UUID (v4). The Supabase tables use `uuid` primary keys, so ids made
+/// on the phone / browser must be real UUIDs, not just numbers.
+String uid() {
+  final b = List<int>.generate(16, (_) => _rnd.nextInt(256));
+  b[6] = (b[6] & 0x0f) | 0x40; // version 4
+  b[8] = (b[8] & 0x3f) | 0x80; // variant
+  String h(int from, int to) =>
+      b.sublist(from, to).map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+  return '${h(0, 4)}-${h(4, 6)}-${h(6, 8)}-${h(8, 10)}-${h(10, 16)}';
+}
 
 String normKey(String s) => s.trim().toLowerCase();
 

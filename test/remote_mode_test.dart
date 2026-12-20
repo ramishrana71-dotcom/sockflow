@@ -55,9 +55,9 @@ void main() {
     expect(a.stockOf('Ankle'), 700);
 
     // second phone sees the same data after logging in
-    await a.addGm('gm@sockflow.com', 'Secret34');
+    await addGmAs(a, 'gmone', 'Secret34', email: 'gm@sockflow.com');
     final b = await device(srv);
-    await b.login('gm@sockflow.com', 'Secret34');
+    await b.login('gmone', 'Secret34');
     expect(b.isAdmin, isFalse);
     expect(b.customers.single.name, 'ZAS');
     expect(b.stockOf('Ankle'), 700);
@@ -70,7 +70,7 @@ void main() {
     await expectLater(a.addDispatch(customerId: a.customers.first.id, article: 'Ankle', pairs: 201, amount: 1, tracking: '', date: DateTime.now()), throwsA(isA<RuleError>()));
 
     // a GM cannot create accounts
-    await expectLater(b.addGm('x@x.com', 'Secret56'), throwsA(isA<RuleError>()));
+    await expectLater(addGmAs(b, 'xuser', 'Secret56', email: 'x@x.com'), throwsA(isA<RuleError>()));
   });
 
   test('session restore keeps the user signed in on the same device', () async {

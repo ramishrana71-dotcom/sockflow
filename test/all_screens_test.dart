@@ -19,7 +19,7 @@ void main() {
 
       final s = AppStore();
       await signUpAs(s, 'salman', 'secret1');
-      await s.addGm('manager', 'secret2');
+      await addGmAs(s, 'manager', 'secret2');
       await s.saveMaterial(name: 'Lycra very long material name for testing', qtyKg: 1234567.5, pricePerKg: 0);
       await s.saveCustomer(name: 'ZAS Textile International Traders Pvt Ltd', phone: '0300', address: 'Some long address line, Faisalabad, Pakistan');
       await s.addStockAdjustment(article: 'Manual Opening Stock Article', pairs: 24000, note: 'opening stock from the old register');

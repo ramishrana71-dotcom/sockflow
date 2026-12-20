@@ -274,22 +274,6 @@ class AppStore extends ChangeNotifier {
     await _setSession(user);
   }
 
-  /// Used by "Add GM" (the Admin creates the account directly).
-  void _validateCredentials(String username, String password) {
-    if (_remote != null) {
-      if (emailError(username) != null) throw RuleError('Enter a valid email address.');
-    } else if (username.trim().length < 3) {
-      throw RuleError('Username must be at least 3 characters.');
-    }
-    if (password.length < 6) {
-      throw RuleError('Password must be at least 6 characters.');
-    }
-    if (_remote == null &&
-        users.any((u) => normKey(u.username) == normKey(username))) {
-      throw RuleError('This username already exists.');
-    }
-  }
-
   AppUser _makeUser(String username, String password, String role,
       {String fullName = '', String email = '', String phone = ''}) {
     final salt = _newSalt();
@@ -306,11 +290,23 @@ class AppStore extends ChangeNotifier {
     );
   }
 
-  void _validateSignUp(SignUpData d) {
+  /// Name / email / username / phone / password rules (shared by Sign Up and Add GM).
+  void _validateFields(SignUpData d) {
     if (d.name.trim().length < 2) throw RuleError('Enter your full name.');
     final problem = emailError(d.email) ?? usernameError(d.username) ?? phoneError(d.phone);
     if (problem != null) throw RuleError(problem);
     if (d.password.length < 6) throw RuleError('Password must be at least 6 characters.');
+  }
+
+  void _checkUnique(SignUpData d) {
+    final dup = users.any((x) =>
+        normKey(x.username) == normKey(d.username) ||
+        (x.email.isNotEmpty && normKey(x.email) == normKey(d.email)));
+    if (dup) throw RuleError('This username or email is already registered.');
+  }
+
+  void _validateSignUp(SignUpData d) {
+    _validateFields(d);
     if (d.role != 'Admin' && d.role != 'GM') throw RuleError('Choose a role.');
     if (d.role == 'Admin' && adminExists) {
       throw RuleError('An Admin already exists. Please choose GM or log in.');
@@ -342,10 +338,7 @@ class AppStore extends ChangeNotifier {
       }
       u = await _remote.signUp(data);
     } else {
-      final dup = users.any((x) =>
-          normKey(x.username) == normKey(data.username) ||
-          (x.email.isNotEmpty && normKey(x.email) == normKey(data.email)));
-      if (dup) throw RuleError('This username or email is already registered.');
+      _checkUnique(data);
       u = _makeUser(data.username, data.password, adminExists ? 'Pending' : 'Admin',
           fullName: data.name, email: data.email, phone: data.phone);
       users.add(u);
@@ -364,17 +357,31 @@ class AppStore extends ChangeNotifier {
     return true;
   }
 
-  /// Admin adds a GM account (active immediately, no approval needed).
-  Future<void> addGm(String username, String password) async {
+  /// Admin adds a GM account (active immediately, no approval needed). Same
+  /// details as Sign Up; the GM then logs in with that username + password.
+  Future<void> addGm(SignUpData d) async {
     if (!isAdmin) throw RuleError('Only an Admin can add GM accounts.');
-    _validateCredentials(username, password);
+    final data = SignUpData(
+      name: d.name.trim(),
+      email: d.email.trim(),
+      username: d.username.trim(),
+      phone: d.phone.trim(),
+      role: 'GM',
+      password: d.password,
+    );
+    _validateFields(data);
     if (_remote != null) {
-      await _remote.createStaff(username.trim(), password);
+      if (!await _remote.usernameAvailable(data.username)) {
+        throw RuleError('This username is already taken.');
+      }
+      await _remote.createStaff(data);
       users = (await _remote.loadAll(includeUsers: true)).users;
     } else {
-      users.add(_makeUser(username, password, 'GM'));
+      _checkUnique(data);
+      users.add(_makeUser(data.username, data.password, 'GM',
+          fullName: data.name, email: data.email, phone: data.phone));
     }
-    _commit('GM added: ${username.trim()}');
+    _commit('GM added: ${data.username}');
   }
 
   /// Admin approves a signed-up account: it becomes a GM and can log in.

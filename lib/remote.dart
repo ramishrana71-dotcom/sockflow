@@ -66,7 +66,8 @@ abstract class Remote {
   /// the Admin approves it.
   Future<AppUser> signUp(SignUpData d);
   Future<void> signOut();
-  Future<void> createStaff(String email, String password);
+  /// Admin creates a GM directly (active at once, no approval needed).
+  Future<void> createStaff(SignUpData d);
 
   /// Admin approves a Pending account (becomes GM).
   Future<void> approveUser(String id);

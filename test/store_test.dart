@@ -105,7 +105,7 @@ void main() {
     final s = AppStore();
     await signUpAs(s, 'salman', 'secret1');
     expect(s.current!.isAdmin, isTrue);
-    await s.addGm('manager', 'secret2');
+    await addGmAs(s, 'manager', 'secret2');
     expect(s.users.last.role, 'GM');
     await s.logout();
     await expectLater(s.login('salman', 'wrong'), throwsA(isA<RuleError>()));
@@ -236,5 +236,12 @@ void main() {
     final pending = s.users.firstWhere((u) => u.username == 'temp');
     await s.deleteUser(pending.id);
     expect(s.users.any((u) => u.username == 'temp'), isFalse);
+  });
+
+  test('record ids are real UUIDs (Supabase uuid columns reject anything else)', () {
+    final uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
+    final ids = {for (var i = 0; i < 500; i++) uid()};
+    expect(ids.length, 500); // no duplicates
+    expect(ids.every(uuid.hasMatch), isTrue);
   });
 }

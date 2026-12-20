@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'models.dart';
@@ -7,10 +10,11 @@ import 'util.dart';
 
 /// Real backend: Supabase Auth + Postgres (see supabase/schema.sql).
 class SupabaseRemote implements Remote {
-  SupabaseRemote({required String url, required String anonKey})
+  /// [client] is only for tests; the app uses the shared Supabase.instance client.
+  SupabaseRemote({required String url, required String anonKey, SupabaseClient? client})
       : _url = url,
         _key = anonKey,
-        _c = Supabase.instance.client;
+        _c = client ?? Supabase.instance.client;
 
   final String _url;
   final String _key;
@@ -50,6 +54,9 @@ class SupabaseRemote implements Remote {
     }
     if (e.code == '23505' && m.contains('profiles_username_unique')) {
       return 'This username is already taken.';
+    }
+    if (e.code == '23505' && m.contains('customers_name_unique')) {
+      return 'A customer with this name already exists.';
     }
     if (e.code == '23503') {
       return 'This record is in use and cannot be deleted.';
@@ -168,18 +175,42 @@ class SupabaseRemote implements Remote {
   Future<void> signOut() => _run(() => _c.auth.signOut());
 
   @override
-  Future<void> createStaff(String email, String password) => _run(() async {
-        // A separate, non-persistent client: signing the new GM up must not
-        // replace the Admin's own session.
-        final tmp = SupabaseClient(_url, _key);
+  Future<void> createStaff(SignUpData d) => _run(() async {
+        // Create the GM with a plain HTTP call to the sign-up endpoint, NOT with a
+        // second Supabase client: in a browser every client shares one
+        // BroadcastChannel, so a second client signing in would silently replace
+        // the Admin's own session (and the approval below would run as the GM).
+        final res = await http.post(
+          Uri.parse('$_url/auth/v1/signup'),
+          headers: {'apikey': _key, 'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'email': d.email,
+            'password': d.password,
+            'data': {
+              'full_name': d.name,
+              'username': d.username,
+              'phone': d.phone,
+              'requested_role': 'GM',
+            },
+          }),
+        );
+        Map<String, dynamic> body;
         try {
-          final res = await tmp.auth.signUp(email: email, password: password);
-          final id = res.user?.id;
-          if (id == null) throw RuleError('Could not create the account.');
-          await _c.rpc('set_user_role', params: {'p_id': id, 'p_role': 'GM'});
-        } finally {
-          await tmp.dispose();
+          body = Map<String, dynamic>.from(jsonDecode(res.body) as Map);
+        } catch (_) {
+          body = {};
         }
+        if (res.statusCode >= 400) {
+          final m = '${body['msg'] ?? body['message'] ?? body['error_description'] ?? 'Could not create the account.'}';
+          throw RuleError(_authMessage(AuthException(m)));
+        }
+        final id = (body['user'] is Map ? (body['user'] as Map)['id'] : body['id']) as String?;
+        if (id == null) throw RuleError('Could not create the account.');
+        if (body['access_token'] == null) {
+          throw RuleError('Supabase has "Confirm email" turned ON. Turn it OFF in '
+              'Authentication > Providers > Email, then try again.');
+        }
+        await _c.rpc('set_user_role', params: {'p_id': id, 'p_role': 'GM'});
       });
 
   @override

@@ -20,3 +20,21 @@ Future<bool> signUpAs(
       role: role,
       password: password,
     ));
+
+/// Admin adds a GM directly (active at once).
+Future<void> addGmAs(
+  AppStore s,
+  String username,
+  String password, {
+  String? email,
+  String name = 'Test GM',
+  String phone = '0321 7654321',
+}) =>
+    s.addGm(SignUpData(
+      name: name,
+      email: email ?? '$username@sockflow.test',
+      username: username,
+      phone: phone,
+      role: 'GM',
+      password: password,
+    ));

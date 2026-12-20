@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models.dart';
+import '../remote.dart' show SignUpData;
 import '../store.dart';
 import '../theme.dart';
 import '../util.dart';
@@ -293,15 +294,19 @@ class _GmDialog extends StatefulWidget {
 
 class _GmDialogState extends State<_GmDialog> {
   final _form = GlobalKey<FormState>();
+  final _name = TextEditingController();
+  final _email = TextEditingController();
   final _user = TextEditingController();
+  final _phone = TextEditingController();
   final _pass = TextEditingController();
   bool _hide = true;
   bool _saving = false;
 
   @override
   void dispose() {
-    _user.dispose();
-    _pass.dispose();
+    for (final c in [_name, _email, _user, _phone, _pass]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -309,7 +314,14 @@ class _GmDialogState extends State<_GmDialog> {
     if (_saving || !_form.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
-      await widget.store.addGm(_user.text, _pass.text);
+      await widget.store.addGm(SignUpData(
+        name: _name.text,
+        email: _email.text,
+        username: _user.text,
+        phone: _phone.text,
+        role: 'GM',
+        password: _pass.text,
+      ));
       if (!mounted) return;
       Navigator.pop(context);
       toast(context, 'GM account added');
@@ -333,13 +345,43 @@ class _GmDialogState extends State<_GmDialog> {
           key: _form,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextFormField(
-              controller: _user,
-              keyboardType: widget.store.isRemote ? TextInputType.emailAddress : TextInputType.text,
-              decoration: InputDecoration(
-                labelText: widget.store.isRemote ? 'Email' : 'Username',
-                prefixIcon: Icon(widget.store.isRemote ? Icons.alternate_email_rounded : Icons.person_rounded),
+              controller: _name,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Full name',
+                prefixIcon: Icon(Icons.badge_outlined),
               ),
-              validator: (v) => (v == null || v.trim().length < 3) ? 'At least 3 characters' : null,
+              validator: (v) => (v == null || v.trim().length < 2) ? 'Enter the full name' : null,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(
+                labelText: 'Email',
+                prefixIcon: Icon(Icons.alternate_email_rounded),
+              ),
+              validator: emailError,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _user,
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                helperText: 'The GM logs in with this',
+                prefixIcon: Icon(Icons.person_rounded),
+              ),
+              validator: usernameError,
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone number',
+                prefixIcon: Icon(Icons.phone_rounded),
+              ),
+              validator: phoneError,
             ),
             const SizedBox(height: 14),
             TextFormField(

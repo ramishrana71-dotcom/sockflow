@@ -92,10 +92,10 @@ class FakeRemote implements Remote {
   Future<void> signOut() async => _email = null;
 
   @override
-  Future<void> createStaff(String email, String password) async {
+  Future<void> createStaff(SignUpData d) async {
     if (s.accounts[_email]?.role != 'Admin') throw RuleError('Only the Admin can do this.');
-    if (s.accounts.containsKey(email)) throw RuleError('This email is already registered.');
-    s.accounts[email] = _Acct(uid(), password, 'GM');
+    if (s.accounts.containsKey(d.email)) throw RuleError('This email is already registered.');
+    s.accounts[d.email] = _Acct(uid(), d.password, 'GM', name: d.name, username: d.username, phone: d.phone);
   }
 
   @override
