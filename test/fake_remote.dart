@@ -22,7 +22,10 @@ class _Acct {
   final String id;
   final String password;
   String role;
-  _Acct(this.id, this.password, this.role);
+  final String name;
+  final String username;
+  final String phone;
+  _Acct(this.id, this.password, this.role, {this.name = '', this.username = '', this.phone = ''});
 }
 
 /// One device talking to [FakeServer] (mimics SupabaseRemote's rules).
@@ -33,11 +36,14 @@ class FakeRemote implements Remote {
 
   AppUser _u(String email) => AppUser(
       id: s.accounts[email]!.id,
-      username: email,
+      username: s.accounts[email]!.username.isEmpty ? email : s.accounts[email]!.username,
       hash: '',
       salt: '',
       role: s.accounts[email]!.role,
-      createdAt: DateTime(2026, 12, 16));
+      createdAt: DateTime(2026, 12, 16),
+      fullName: s.accounts[email]!.name,
+      email: email,
+      phone: s.accounts[email]!.phone);
 
   @override
   Future<AppUser?> restoreSession() async => _email == null ? null : _u(_email!);
@@ -46,23 +52,40 @@ class FakeRemote implements Remote {
   Future<bool> adminExists() async => s.accounts.values.any((a) => a.role == 'Admin');
 
   @override
-  Future<AppUser> signIn(String email, String password) async {
+  Future<bool> usernameAvailable(String username) async =>
+      !s.accounts.values.any((a) => normKey(a.username) == normKey(username));
+
+  @override
+  Future<AppUser> signIn(String login, String password) async {
+    var email = login;
+    if (!login.contains('@')) {
+      final hit = s.accounts.entries.where((e) => normKey(e.value.username) == normKey(login));
+      if (hit.isEmpty) throw AuthFailed('Invalid username or password.');
+      email = hit.first.key;
+    }
     final a = s.accounts[email];
-    if (a == null || a.password != password) throw AuthFailed('Invalid email or password.');
+    if (a == null || a.password != password) throw AuthFailed('Invalid username or password.');
     if (a.role == 'Pending') throw RuleError('Your account is waiting for Admin approval.');
     _email = email;
     return _u(email);
   }
 
   @override
-  Future<AppUser> signUpAdmin(String email, String password) async {
-    if (s.accounts.values.any((a) => a.role == 'Admin')) {
-      throw RuleError('An Admin already exists. Please log in.');
+  Future<AppUser> signUp(SignUpData d) async {
+    if (s.accounts.containsKey(d.email)) throw RuleError('This email is already registered.');
+    final first = !s.accounts.values.any((a) => a.role == 'Admin');
+    s.accounts[d.email] = _Acct(uid(), d.password, first ? 'Admin' : 'Pending',
+        name: d.name, username: d.username, phone: d.phone);
+    if (first) _email = d.email; // Pending accounts are signed out again
+    return _u(d.email);
+  }
+
+  @override
+  Future<void> approveUser(String id) async {
+    if (s.accounts[_email]?.role != 'Admin') throw RuleError('Only the Admin can do this.');
+    for (final a in s.accounts.values) {
+      if (a.id == id && a.role == 'Pending') a.role = 'GM';
     }
-    if (s.accounts.containsKey(email)) throw RuleError('This email is already registered.');
-    s.accounts[email] = _Acct(uid(), password, 'Admin');
-    _email = email;
-    return _u(email);
   }
 
   @override

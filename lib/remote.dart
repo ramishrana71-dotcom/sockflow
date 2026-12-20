@@ -6,6 +6,26 @@ class AuthFailed extends RuleError {
   AuthFailed(super.message);
 }
 
+/// What the Sign Up form collects.
+class SignUpData {
+  final String name;
+  final String email;
+  final String username;
+  final String phone;
+
+  /// Role the person asks for: 'Admin' (only while no Admin exists) or 'GM'.
+  final String role;
+  final String password;
+  const SignUpData({
+    required this.name,
+    required this.email,
+    required this.username,
+    required this.phone,
+    required this.role,
+    required this.password,
+  });
+}
+
 /// Everything the app needs after a successful login.
 class RemoteData {
   final List<AppUser> users; // only filled for Admins
@@ -36,10 +56,20 @@ abstract class Remote {
   // auth
   Future<AppUser?> restoreSession();
   Future<bool> adminExists();
-  Future<AppUser> signIn(String email, String password);
-  Future<AppUser> signUpAdmin(String email, String password);
+  Future<bool> usernameAvailable(String username);
+
+  /// [login] is a username or an e-mail address.
+  Future<AppUser> signIn(String login, String password);
+
+  /// Creates the account. The first account ever becomes the Admin; every
+  /// later one comes back with role 'Pending' (and is signed out again) until
+  /// the Admin approves it.
+  Future<AppUser> signUp(SignUpData d);
   Future<void> signOut();
   Future<void> createStaff(String email, String password);
+
+  /// Admin approves a Pending account (becomes GM).
+  Future<void> approveUser(String id);
   Future<void> removeUser(String id);
 
   // data

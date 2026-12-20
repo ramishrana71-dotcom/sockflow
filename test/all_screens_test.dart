@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sockflow_app/screens/shell.dart';
 import 'package:sockflow_app/store.dart';
 import 'package:sockflow_app/theme.dart';
+import 'helpers.dart';
 
 void main() {
   for (final size in const [Size(320, 640), Size(390, 844), Size(768, 1024), Size(1400, 900)]) {
@@ -17,7 +18,7 @@ void main() {
       addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
 
       final s = AppStore();
-      await s.register('salman', 'secret1');
+      await signUpAs(s, 'salman', 'secret1');
       await s.addGm('manager', 'secret2');
       await s.saveMaterial(name: 'Lycra very long material name for testing', qtyKg: 1234567.5, pricePerKg: 0);
       await s.saveCustomer(name: 'ZAS Textile International Traders Pvt Ltd', phone: '0300', address: 'Some long address line, Faisalabad, Pakistan');

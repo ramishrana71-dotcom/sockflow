@@ -69,9 +69,11 @@ class AppStore extends ChangeNotifier {
   bool get canCreateAdmin => !adminExists;
 
   /// What a given user (by login name) has entered - shown to the Admin.
-  UserStats statsFor(String username) {
+  UserStats statsFor(String username, {String email = ''}) {
     final k = normKey(username);
-    bool mine(String by) => normKey(by) == k;
+    final e = normKey(email);
+    // Older records were stamped with the e-mail, newer ones with the username.
+    bool mine(String by) => normKey(by) == k || (e.isNotEmpty && normKey(by) == e);
     return UserStats(
       productions: productions.where((e) => mine(e.by)).toList(),
       orders: orders.where((e) => mine(e.by)).toList(),
@@ -227,24 +229,28 @@ class AppStore extends ChangeNotifier {
     return (left / 1000).ceil();
   }
 
-  Future<void> login(String username, String password) async {
-    final key = normKey(username);
-    final locked = lockSecondsLeft(username);
+  /// [login] is the username (or the e-mail address) chosen at sign-up.
+  Future<void> login(String login, String password) async {
+    final key = normKey(login);
+    final locked = lockSecondsLeft(login);
     if (locked > 0) {
       throw RuleError('Too many failed attempts. Try again in $locked s.');
     }
     AppUser user;
     try {
       if (_remote != null) {
-        user = await _remote.signIn(username.trim(), password);
+        user = await _remote.signIn(login.trim(), password);
       } else {
         AppUser? found;
         for (final u in users) {
-          if (normKey(u.username) == key) found = u;
+          if (normKey(u.username) == key || (u.email.isNotEmpty && normKey(u.email) == key)) {
+            found = u;
+          }
         }
         if (found == null || found.hash != _hash(found.salt, password)) {
           throw AuthFailed('Invalid username or password.');
         }
+        if (found.isPending) throw RuleError('Your account is waiting for Admin approval.');
         user = found;
       }
     } on AuthFailed {
@@ -258,7 +264,7 @@ class AppStore extends ChangeNotifier {
       _fails[key] = n;
       final left = maxAttempts - n;
       throw RuleError(
-          'Invalid email or password. $left ${left == 1 ? 'attempt' : 'attempts'} left.');
+          'Invalid username or password. $left ${left == 1 ? 'attempt' : 'attempts'} left.');
     }
     _fails.remove(key);
     _lockedUntil.remove(key);
@@ -268,11 +274,10 @@ class AppStore extends ChangeNotifier {
     await _setSession(user);
   }
 
+  /// Used by "Add GM" (the Admin creates the account directly).
   void _validateCredentials(String username, String password) {
     if (_remote != null) {
-      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(username.trim())) {
-        throw RuleError('Enter a valid email address.');
-      }
+      if (emailError(username) != null) throw RuleError('Enter a valid email address.');
     } else if (username.trim().length < 3) {
       throw RuleError('Username must be at least 3 characters.');
     }
@@ -280,12 +285,13 @@ class AppStore extends ChangeNotifier {
       throw RuleError('Password must be at least 6 characters.');
     }
     if (_remote == null &&
-        users.any((u) => u.username.toLowerCase() == username.trim().toLowerCase())) {
+        users.any((u) => normKey(u.username) == normKey(username))) {
       throw RuleError('This username already exists.');
     }
   }
 
-  AppUser _makeUser(String username, String password, String role) {
+  AppUser _makeUser(String username, String password, String role,
+      {String fullName = '', String email = '', String phone = ''}) {
     final salt = _newSalt();
     return AppUser(
       id: uid(),
@@ -294,22 +300,60 @@ class AppStore extends ChangeNotifier {
       hash: _hash(salt, password),
       role: role,
       createdAt: DateTime.now(),
+      fullName: fullName.trim(),
+      email: email.trim(),
+      phone: phone.trim(),
     );
   }
 
-  /// Creates THE Admin. Only possible while no Admin exists; afterwards the
-  /// server (and this check) answer "Admin already exists".
-  Future<void> register(String username, String password) async {
-    if (adminExists) {
-      throw RuleError('An Admin already exists. Please log in.');
+  void _validateSignUp(SignUpData d) {
+    if (d.name.trim().length < 2) throw RuleError('Enter your full name.');
+    final problem = emailError(d.email) ?? usernameError(d.username) ?? phoneError(d.phone);
+    if (problem != null) throw RuleError(problem);
+    if (d.password.length < 6) throw RuleError('Password must be at least 6 characters.');
+    if (d.role != 'Admin' && d.role != 'GM') throw RuleError('Choose a role.');
+    if (d.role == 'Admin' && adminExists) {
+      throw RuleError('An Admin already exists. Please choose GM or log in.');
     }
-    _validateCredentials(username, password);
-    AppUser u;
+    if (d.role == 'GM' && !adminExists) {
+      throw RuleError('The first account must be the Admin. Please choose Admin.');
+    }
+  }
+
+  /// Sign Up. The first account ever becomes THE Admin and is logged in
+  /// straight away (returns true). Every later account is a GM request: it is
+  /// saved but stays 'Pending' until the Admin approves it (returns false), so
+  /// strangers can never read the factory data just by signing up.
+  Future<bool> signUp(SignUpData d) async {
+    if (_remote != null) adminExists = await _remote.adminExists();
+    final data = SignUpData(
+      name: d.name.trim(),
+      email: d.email.trim(),
+      username: d.username.trim(),
+      phone: d.phone.trim(),
+      role: d.role,
+      password: d.password,
+    );
+    _validateSignUp(data);
+    final AppUser u;
     if (_remote != null) {
-      u = await _remote.signUpAdmin(username.trim(), password);
+      if (!await _remote.usernameAvailable(data.username)) {
+        throw RuleError('This username is already taken.');
+      }
+      u = await _remote.signUp(data);
     } else {
-      u = _makeUser(username, password, 'Admin');
+      final dup = users.any((x) =>
+          normKey(x.username) == normKey(data.username) ||
+          (x.email.isNotEmpty && normKey(x.email) == normKey(data.email)));
+      if (dup) throw RuleError('This username or email is already registered.');
+      u = _makeUser(data.username, data.password, adminExists ? 'Pending' : 'Admin',
+          fullName: data.name, email: data.email, phone: data.phone);
       users.add(u);
+    }
+    if (u.isPending) {
+      if (data.role == 'Admin') adminExists = true; // somebody else got there first
+      _commit(); // local mode: persist the request
+      return false;
     }
     adminExists = true;
     notice = null;
@@ -317,9 +361,10 @@ class AppStore extends ChangeNotifier {
     if (_remote != null) await _loadRemote();
     _commit('Admin account created: ${u.username}');
     await _setSession(u);
+    return true;
   }
 
-  /// Admin adds a GM account.
+  /// Admin adds a GM account (active immediately, no approval needed).
   Future<void> addGm(String username, String password) async {
     if (!isAdmin) throw RuleError('Only an Admin can add GM accounts.');
     _validateCredentials(username, password);
@@ -332,6 +377,16 @@ class AppStore extends ChangeNotifier {
     _commit('GM added: ${username.trim()}');
   }
 
+  /// Admin approves a signed-up account: it becomes a GM and can log in.
+  Future<void> approveUser(String id) async {
+    if (!isAdmin) throw RuleError('Only an Admin can approve accounts.');
+    final u = _userById(id);
+    if (u == null || !u.isPending) return;
+    if (_remote != null) await _remote.approveUser(id);
+    u.role = 'GM';
+    _commit('Account approved: ${u.username}');
+  }
+
   Future<void> deleteUser(String id) async {
     if (!isAdmin) throw RuleError('Only an Admin can remove accounts.');
     if (current?.id == id) throw RuleError('You cannot remove your own account.');
@@ -340,7 +395,7 @@ class AppStore extends ChangeNotifier {
     if (u.isAdmin) throw RuleError('The Admin account cannot be removed.');
     if (_remote != null) await _remote.removeUser(id);
     users.remove(u);
-    _commit('Account removed: ${u.username}');
+    _commit(u.isPending ? 'Request rejected: ${u.username}' : 'Account removed: ${u.username}');
   }
 
   Future<void> logout({String? notice}) async {

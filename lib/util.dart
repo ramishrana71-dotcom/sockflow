@@ -57,3 +57,29 @@ int passwordScore(String p) {
   if (RegExp(r'\d').hasMatch(p) && RegExp(r'[^A-Za-z0-9]').hasMatch(p)) score++;
   return score.clamp(0, 4).toInt();
 }
+
+// ----------------------------------------------------------- sign-up fields
+final RegExp _emailRe = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+final RegExp _usernameRe = RegExp(r'^[A-Za-z0-9_.]{3,20}$');
+
+/// Each returns an error message, or null when the value is fine.
+String? emailError(String? v) {
+  final t = (v ?? '').trim();
+  if (t.isEmpty) return 'Enter your email';
+  return _emailRe.hasMatch(t) ? null : 'Enter a valid email address';
+}
+
+String? usernameError(String? v) {
+  final t = (v ?? '').trim();
+  if (t.isEmpty) return 'Choose a username';
+  return _usernameRe.hasMatch(t)
+      ? null
+      : '3-20 characters: letters, numbers, "_" or "."';
+}
+
+/// Phone: optional leading "+", 7-15 digits; spaces, dashes and brackets are ignored.
+String? phoneError(String? v) {
+  final t = (v ?? '').replaceAll(RegExp(r'[\s\-()]'), '');
+  if (t.isEmpty) return 'Enter your phone number';
+  return RegExp(r'^\+?\d{7,15}$').hasMatch(t) ? null : 'Enter a valid phone number';
+}

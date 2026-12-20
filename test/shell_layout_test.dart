@@ -5,6 +5,7 @@ import 'package:sockflow_app/screens/shell.dart';
 import 'package:sockflow_app/store.dart';
 import 'package:sockflow_app/theme.dart';
 import 'package:sockflow_app/widgets/vip_nav_bar.dart';
+import 'helpers.dart';
 
 Future<AppStore> _pump(WidgetTester t, Size size) async {
   SharedPreferences.setMockInitialValues({});
@@ -15,7 +16,7 @@ Future<AppStore> _pump(WidgetTester t, Size size) async {
       const FakeAccessibilityFeatures(disableAnimations: true);
   addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
   final store = AppStore();
-  await store.register('salman', 'secret1');
+  await signUpAs(store, 'salman', 'secret1');
   await t.pumpWidget(StoreScope(
     store: store,
     child: MaterialApp(theme: buildTheme(), home: const Shell()),

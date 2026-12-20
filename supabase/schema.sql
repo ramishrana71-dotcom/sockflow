@@ -19,17 +19,35 @@ create table if not exists public.profiles (
 create unique index if not exists profiles_one_admin
   on public.profiles (role) where role = 'Admin';
 
+-- Sign-up details (full name, username, phone, the role the person asked for).
+alter table public.profiles add column if not exists full_name      text not null default '';
+alter table public.profiles add column if not exists username       text;
+alter table public.profiles add column if not exists phone          text not null default '';
+alter table public.profiles add column if not exists requested_role text;
+
+-- A username can only be used once (case-insensitive). Older accounts have none.
+create unique index if not exists profiles_username_unique
+  on public.profiles (lower(username)) where username is not null;
+
 -- First account ever created becomes Admin; everyone after that is Pending
--- until the Admin approves them (the app does this when the Admin adds a GM).
+-- until the Admin approves them (the Users screen -> Approve).
+-- The role is decided HERE, never taken from the sign-up form, so nobody can
+-- make themselves Admin or GM by editing the request.
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  m jsonb := coalesce(new.raw_user_meta_data, '{}'::jsonb);
 begin
-  insert into public.profiles (id, email, role)
+  insert into public.profiles (id, email, role, full_name, username, phone, requested_role)
   values (
     new.id,
     new.email,
     case when exists (select 1 from public.profiles where role = 'Admin')
-         then 'Pending' else 'Admin' end
+         then 'Pending' else 'Admin' end,
+    left(coalesce(m->>'full_name', ''), 120),
+    nullif(left(trim(coalesce(m->>'username', '')), 20), ''),
+    left(coalesce(m->>'phone', ''), 30),
+    case when m->>'requested_role' in ('Admin', 'GM') then m->>'requested_role' end
   );
   return new;
 end $$;
@@ -38,6 +56,19 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
+
+-- Login screen helpers (usable before logging in).
+-- Is this username still free?
+create or replace function public.username_available(p_username text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select not exists (select 1 from public.profiles where lower(username) = lower(trim(p_username)));
+$$;
+
+-- Supabase signs in with an e-mail, so the app asks which e-mail belongs to a username.
+create or replace function public.email_for_username(p_username text)
+returns text language sql stable security definer set search_path = public as $$
+  select email from public.profiles where lower(username) = lower(trim(p_username)) limit 1;
+$$;
 
 -- --------------------------------------------------------- permission helpers
 create or replace function public.is_admin()
@@ -179,7 +210,7 @@ create or replace function public.stamp_creator()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
   new.created_by := auth.uid();
-  new.created_by_name := coalesce((select email from public.profiles where id = auth.uid()), '');
+  new.created_by_name := coalesce((select coalesce(nullif(username, ''), email) from public.profiles where id = auth.uid()), '');
   return new;
 end $$;
 
@@ -240,11 +271,15 @@ create policy settings_write on public.settings for all
 
 -- Function access: logged-out users may only ask "does an admin exist?".
 revoke all on function public.admin_exists()  from public;
+revoke all on function public.username_available(text) from public;
+revoke all on function public.email_for_username(text)  from public;
 revoke all on function public.is_admin()      from public;
 revoke all on function public.is_staff()      from public;
 revoke all on function public.set_user_role(uuid, text) from public;
 revoke all on function public.remove_user(uuid)         from public;
 grant execute on function public.admin_exists()  to anon, authenticated;
+grant execute on function public.username_available(text) to anon, authenticated;
+grant execute on function public.email_for_username(text)  to anon, authenticated;
 grant execute on function public.is_admin()      to authenticated;
 grant execute on function public.is_staff()      to authenticated;
 grant execute on function public.set_user_role(uuid, text) to authenticated;

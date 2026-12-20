@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sockflow_app/screens/shell.dart';
 import 'package:sockflow_app/store.dart';
 import 'package:sockflow_app/theme.dart';
+import 'helpers.dart';
 
 void main() {
   testWidgets('inactivity logs the user out; touching resets the timer', (t) async {
@@ -16,7 +17,7 @@ void main() {
     addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
 
     final s = AppStore();
-    await s.register('salman', 'secret1');
+    await signUpAs(s, 'salman', 'secret1');
     await t.pumpWidget(StoreScope(
       store: s,
       child: MaterialApp(theme: buildTheme(), home: const Shell(idleTimeout: Duration(minutes: 2))),

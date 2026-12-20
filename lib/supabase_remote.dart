@@ -48,6 +48,9 @@ class SupabaseRemote implements Remote {
     if (e.code == '23505' && m.contains('profiles_one_admin')) {
       return 'An Admin already exists. Please log in.';
     }
+    if (e.code == '23505' && m.contains('profiles_username_unique')) {
+      return 'This username is already taken.';
+    }
     if (e.code == '23503') {
       return 'This record is in use and cannot be deleted.';
     }
@@ -57,12 +60,18 @@ class SupabaseRemote implements Remote {
 
   AppUser _user(Map<String, dynamic> r) => AppUser(
         id: r['id'] as String,
-        username: r['email'] as String,
+        // Accounts made before usernames existed log in with their e-mail.
+        username: _text(r['username']).isNotEmpty ? _text(r['username']) : r['email'] as String,
         hash: '',
         salt: '',
         role: r['role'] as String,
         createdAt: DateTime.parse(r['created_at'] as String),
+        fullName: _text(r['full_name']),
+        email: _text(r['email']),
+        phone: _text(r['phone']),
       );
+
+  static String _text(Object? v) => v == null ? '' : '$v';
 
   Future<AppUser?> _profile(String id) async {
     final row = await _c.from('profiles').select().eq('id', id).maybeSingle();
@@ -96,12 +105,25 @@ class SupabaseRemote implements Remote {
       });
 
   @override
-  Future<AppUser> signIn(String email, String password) => _run(() async {
+  Future<bool> usernameAvailable(String username) => _run(() async {
+        final r = await _c.rpc('username_available', params: {'p_username': username});
+        return r == true;
+      });
+
+  @override
+  Future<AppUser> signIn(String login, String password) => _run(() async {
+        var email = login.trim();
+        if (!email.contains('@')) {
+          // Supabase signs in with an e-mail, so find the one behind this username.
+          final r = await _c.rpc('email_for_username', params: {'p_username': email});
+          if (r is! String || r.isEmpty) throw AuthFailed('Invalid username or password.');
+          email = r;
+        }
         try {
           await _c.auth.signInWithPassword(email: email, password: password);
         } on AuthException catch (e) {
           if (e.message.toLowerCase().contains('invalid login credentials')) {
-            throw AuthFailed('Invalid email or password.');
+            throw AuthFailed('Invalid username or password.');
           }
           rethrow;
         }
@@ -116,17 +138,29 @@ class SupabaseRemote implements Remote {
       });
 
   @override
-  Future<AppUser> signUpAdmin(String email, String password) => _run(() async {
-        final res = await _c.auth.signUp(email: email, password: password);
+  Future<AppUser> signUp(SignUpData d) => _run(() async {
+        final res = await _c.auth.signUp(
+          email: d.email,
+          password: d.password,
+          // Read by the handle_new_user() trigger. The role is NOT trusted from
+          // here: the database decides it (first account = Admin, others Pending).
+          data: {
+            'full_name': d.name,
+            'username': d.username,
+            'phone': d.phone,
+            'requested_role': d.role,
+          },
+        );
         if (res.session == null || res.user == null) {
           throw RuleError('Supabase has "Confirm email" turned ON. Turn it OFF in '
               'Authentication > Providers > Email, then try again.');
         }
         final p = await _profile(res.user!.id);
-        if (p == null || p.role != 'Admin') {
+        if (p == null) {
           await _c.auth.signOut();
-          throw RuleError('An Admin already exists. Please log in.');
+          throw RuleError('Could not create the account. Please try again.');
         }
+        if (p.role == 'Pending') await _c.auth.signOut();
         return p;
       });
 
@@ -147,6 +181,10 @@ class SupabaseRemote implements Remote {
           await tmp.dispose();
         }
       });
+
+  @override
+  Future<void> approveUser(String id) =>
+      _run(() => _c.rpc('set_user_role', params: {'p_id': id, 'p_role': 'GM'}));
 
   @override
   Future<void> removeUser(String id) =>

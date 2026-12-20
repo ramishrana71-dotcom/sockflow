@@ -1,0 +1,22 @@
+import 'package:sockflow_app/remote.dart';
+import 'package:sockflow_app/store.dart';
+
+/// Signs up with the full Sign Up form data (role Admin by default).
+/// Returns true when the new account is logged in straight away.
+Future<bool> signUpAs(
+  AppStore s,
+  String username,
+  String password, {
+  String role = 'Admin',
+  String? email,
+  String name = 'Test User',
+  String phone = '0300 1234567',
+}) =>
+    s.signUp(SignUpData(
+      name: name,
+      email: email ?? '$username@sockflow.test',
+      username: username,
+      phone: phone,
+      role: role,
+      password: password,
+    ));

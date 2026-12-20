@@ -1,10 +1,18 @@
 class AppUser {
   final String id;
+
+  /// Login name. (Older accounts that were created with only an e-mail use the
+  /// e-mail here.)
   String username;
   String hash;
   String salt;
-  String role; // 'Admin' or 'GM'
+  String role; // 'Admin', 'GM' or 'Pending' (signed up, waiting for the Admin)
   DateTime createdAt;
+
+  /// Profile details given at sign-up.
+  String fullName;
+  String email;
+  String phone;
 
   AppUser({
     required this.id,
@@ -13,9 +21,16 @@ class AppUser {
     required this.salt,
     required this.role,
     required this.createdAt,
+    this.fullName = '',
+    this.email = '',
+    this.phone = '',
   });
 
   bool get isAdmin => role == 'Admin';
+  bool get isPending => role == 'Pending';
+
+  /// Name to show in lists: the real name when known, else the login name.
+  String get displayName => fullName.trim().isEmpty ? username : fullName.trim();
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -24,6 +39,9 @@ class AppUser {
         'salt': salt,
         'role': role,
         'createdAt': createdAt.toIso8601String(),
+        'fullName': fullName,
+        'email': email,
+        'phone': phone,
       };
 
   factory AppUser.fromJson(Map<String, dynamic> j) => AppUser(
@@ -33,6 +51,9 @@ class AppUser {
         salt: j['salt'] as String,
         role: j['role'] as String,
         createdAt: DateTime.parse(j['createdAt'] as String),
+        fullName: (j['fullName'] ?? '') as String,
+        email: (j['email'] ?? '') as String,
+        phone: (j['phone'] ?? '') as String,
       );
 }
 

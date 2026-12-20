@@ -12,7 +12,8 @@ class UsersScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = StoreScope.of(context);
-    final gms = s.users.where((u) => !u.isAdmin).toList();
+    final pending = s.users.where((u) => u.isPending).toList();
+    final gms = s.users.where((u) => !u.isAdmin && !u.isPending).toList();
     return ScreenBody(
       fab: GradientFab(
         icon: Icons.person_add_alt_1_rounded,
@@ -32,6 +33,12 @@ class UsersScreen extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 12),
             child: _UserCard(userId: u.id, store: s),
           ),
+        if (pending.isNotEmpty) ...[
+          SectionTitle('Waiting for approval (${pending.length})'),
+          ResponsiveGrid(minTileWidth: 320, children: [
+            for (final u in pending) _UserCard(userId: u.id, store: s),
+          ]),
+        ],
         const SectionTitle('GM Accounts'),
         if (gms.isEmpty)
           const AppCard(
@@ -69,7 +76,8 @@ class _UserCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final u = store.users.firstWhere((e) => e.id == userId);
     final me = store.current?.id == u.id;
-    final stats = u.isAdmin ? null : store.statsFor(u.username);
+    final color = u.isAdmin ? AppColors.purple : (u.isPending ? AppColors.orange : AppColors.cyan);
+    final stats = (u.isAdmin || u.isPending) ? null : store.statsFor(u.username, email: u.email);
     return AppCard(
       onTap: stats == null
           ? null
@@ -83,33 +91,57 @@ class _UserCard extends StatelessWidget {
         Row(children: [
           CircleAvatar(
             radius: 24,
-            backgroundColor: (u.isAdmin ? AppColors.purple : AppColors.cyan).withValues(alpha: 0.15),
-            child: Icon(u.isAdmin ? Icons.shield_rounded : Icons.badge_rounded,
-                color: u.isAdmin ? AppColors.purple : AppColors.cyan),
+            backgroundColor: color.withValues(alpha: 0.15),
+            child: Icon(u.isAdmin ? Icons.shield_rounded : (u.isPending ? Icons.hourglass_top_rounded : Icons.badge_rounded),
+                color: color),
           ),
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(me ? '${u.username} (you)' : u.username,
+              Text(me ? '${u.displayName} (you)' : u.displayName,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.ink)),
-              Text(u.isAdmin ? 'Owner of this factory account' : 'Added by Admin  -  ${fmtDate(u.createdAt)}',
+              Text(
+                  [
+                    if (u.username.isNotEmpty) '@${u.username}',
+                    if (u.phone.isNotEmpty) u.phone,
+                    u.isAdmin ? 'Owner of this factory account' : fmtDate(u.createdAt),
+                  ].join('  -  '),
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
+              if (u.email.isNotEmpty && u.email != u.username)
+                Text(u.email,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
             ]),
           ),
-          Pill(u.role, color: u.isAdmin ? AppColors.purple : AppColors.cyan),
+          Pill(u.role, color: color),
+          if (u.isPending)
+            IconButton(
+              tooltip: 'Approve as GM',
+              icon: const Icon(Icons.check_circle_rounded, color: AppColors.teal),
+              onPressed: () async {
+                try {
+                  await store.approveUser(u.id);
+                  if (context.mounted) toast(context, '${u.displayName} approved as GM');
+                } on RuleError catch (e) {
+                  if (context.mounted) toast(context, e.message, error: true);
+                }
+              },
+            ),
           if (!me && !u.isAdmin)
             IconButton(
-              tooltip: 'Remove',
-              icon: const Icon(Icons.delete_outline_rounded, color: AppColors.red),
+              tooltip: u.isPending ? 'Reject' : 'Remove',
+              icon: Icon(u.isPending ? Icons.cancel_outlined : Icons.delete_outline_rounded, color: AppColors.red),
               onPressed: () async {
-                if (!await confirm(context, 'Remove account?',
-                    'Remove ${u.username}? Their entered records stay in the system.')) {
-                  return;
-                }
+                final what = u.isPending ? 'Reject request?' : 'Remove account?';
+                final msg = u.isPending
+                    ? 'Reject ${u.displayName}? Their sign-up will be deleted.'
+                    : 'Remove ${u.displayName}? Their entered records stay in the system.';
+                if (!await confirm(context, what, msg)) return;
                 try {
                   await store.deleteUser(u.id);
-                  if (context.mounted) toast(context, 'Account removed');
+                  if (context.mounted) toast(context, u.isPending ? 'Request rejected' : 'Account removed');
                 } on RuleError catch (e) {
                   if (context.mounted) toast(context, e.message, error: true);
                 }
@@ -201,7 +233,7 @@ class _GmActivitySheet extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(user.username,
+                  Text(user.displayName,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w900, color: AppColors.ink)),
                   Text('${stats.total} records entered',

@@ -2,6 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sockflow_app/store.dart';
 import 'package:sockflow_app/util.dart';
+import 'package:sockflow_app/remote.dart' show SignUpData;
+import 'helpers.dart';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
@@ -101,7 +103,7 @@ void main() {
 
   test('first account is Admin, next is GM; login checks password', () async {
     final s = AppStore();
-    await s.register('salman', 'secret1');
+    await signUpAs(s, 'salman', 'secret1');
     expect(s.current!.isAdmin, isTrue);
     await s.addGm('manager', 'secret2');
     expect(s.users.last.role, 'GM');
@@ -113,7 +115,7 @@ void main() {
 
   test('login locks after 5 wrong passwords, even for the right password', () async {
     final s = AppStore();
-    await s.register('salman', 'secret1');
+    await signUpAs(s, 'salman', 'secret1');
     await s.logout();
     for (var i = 0; i < 4; i++) {
       await expectLater(s.login('salman', 'bad$i'), throwsA(isA<RuleError>()));
@@ -127,7 +129,7 @@ void main() {
 
   test('lock expires and a correct password works again', () async {
     final s = AppStore()..lockDuration = const Duration(milliseconds: 50);
-    await s.register('salman', 'secret1');
+    await signUpAs(s, 'salman', 'secret1');
     await s.logout();
     for (var i = 0; i < 5; i++) {
       await expectLater(s.login('salman', 'bad'), throwsA(isA<RuleError>()));
@@ -168,10 +170,71 @@ void main() {
   test('only one Admin: a second Admin cannot be created', () async {
     final s = AppStore();
     expect(s.canCreateAdmin, isTrue);
-    await s.register('first@x.com', 'secret1');
+    await signUpAs(s, 'first', 'secret1');
     expect(s.canCreateAdmin, isFalse);
     await s.logout();
-    await expectLater(s.register('second@x.com', 'secret2'), throwsA(isA<RuleError>()));
+    await expectLater(signUpAs(s, 'second', 'secret2'), throwsA(isA<RuleError>()));
     expect(s.users.where((u) => u.isAdmin).length, 1);
+  });
+
+  test('sign up: Admin first, then GM requests wait for approval, then log in with username + password', () async {
+    final s = AppStore();
+    // the very first account must be the Admin
+    await expectLater(signUpAs(s, 'sara', 'secret1', role: 'GM'), throwsA(isA<RuleError>()));
+    expect(await signUpAs(s, 'boss', 'Secret12', name: 'Boss Khan', phone: '+92 300 1234567'), isTrue);
+    expect(s.current!.fullName, 'Boss Khan');
+    expect(s.current!.phone, '+92 300 1234567');
+    await s.logout();
+
+    // a GM signs up: saved, but NOT logged in and cannot log in yet
+    expect(await signUpAs(s, 'Ali_GM', 'gmpass1', role: 'GM'), isFalse);
+    expect(s.current, isNull);
+    await expectLater(s.login('ali_gm', 'gmpass1'), throwsA(isA<RuleError>()));
+
+    // the Admin approves
+    await s.login('boss', 'Secret12');
+    final ali = s.users.firstWhere((u) => u.username == 'Ali_GM');
+    expect(ali.isPending, isTrue);
+    await s.approveUser(ali.id);
+    await s.logout();
+
+    // now the GM logs in with exactly what was typed at sign-up (username is not case sensitive)
+    await s.login('ali_gm', 'gmpass1');
+    expect(s.current!.role, 'GM');
+    await expectLater(s.approveUser(ali.id), throwsA(isA<RuleError>())); // GMs cannot approve
+    await s.logout();
+    await expectLater(s.login('ali_gm', 'Gmpass1'), throwsA(isA<RuleError>())); // password is case sensitive
+    await s.login('ali_gm@sockflow.test', 'gmpass1'); // e-mail works too
+  });
+
+  test('sign up checks every field', () async {
+    final s = AppStore();
+    Future<void> bad({String name = 'Boss', String email = 'b@x.com', String user = 'boss', String phone = '03001234567', String pass = 'secret1'}) =>
+        expectLater(
+            s.signUp(SignUpData(name: name, email: email, username: user, phone: phone, role: 'Admin', password: pass)),
+            throwsA(isA<RuleError>()));
+    await bad(name: ' ');
+    await bad(email: 'not-an-email');
+    await bad(user: 'ab');
+    await bad(user: 'has space');
+    await bad(phone: 'abc');
+    await bad(phone: '123');
+    await bad(pass: '12345');
+    expect(s.users, isEmpty);
+    await signUpAs(s, 'boss', 'secret1', email: 'boss@x.com');
+    await s.logout();
+    // duplicate username / email are refused
+    await expectLater(signUpAs(s, 'BOSS', 'secret1', role: 'GM', email: 'other@x.com'), throwsA(isA<RuleError>()));
+    await expectLater(signUpAs(s, 'other', 'secret1', role: 'GM', email: 'boss@x.com'), throwsA(isA<RuleError>()));
+    expect(s.users.length, 1);
+  });
+
+  test('Admin can reject a pending sign-up', () async {
+    final s = AppStore();
+    await signUpAs(s, 'boss', 'secret1');
+    await signUpAs(s, 'temp', 'secret2', role: 'GM');
+    final pending = s.users.firstWhere((u) => u.username == 'temp');
+    await s.deleteUser(pending.id);
+    expect(s.users.any((u) => u.username == 'temp'), isFalse);
   });
 }

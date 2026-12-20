@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sockflow_app/screens/shell.dart';
 import 'package:sockflow_app/store.dart';
 import 'package:sockflow_app/theme.dart';
+import 'helpers.dart';
 
 void main() {
   testWidgets('all form dialogs fit a 320x560 phone', (t) async {
@@ -16,7 +17,7 @@ void main() {
     addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
 
     final s = AppStore();
-    await s.register('salman', 'secret1');
+    await signUpAs(s, 'salman', 'secret1');
     await s.saveCustomer(name: 'ZAS Textile');
     await s.addProduction(date: DateTime(2026, 12, 14), article: 'Ankle', machine: '1', totalPairs: 1200, acceptedPairs: 1200, defectivePairs: 0);
     await s.addOrder(customerId: s.customers.first.id, article: 'Ankle', pairs: 600, amount: 5000);
