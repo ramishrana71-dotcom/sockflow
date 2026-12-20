@@ -49,13 +49,10 @@ class SupabaseRemote implements Remote {
 
   String _dbMessage(PostgrestException e) {
     final m = e.message;
-    if (e.code == '23505' && m.contains('profiles_one_admin')) {
-      return 'An Admin already exists. Please log in.';
-    }
     if (e.code == '23505' && m.contains('profiles_username_unique')) {
       return 'This username is already taken.';
     }
-    if (e.code == '23505' && m.contains('customers_name_unique')) {
+    if (e.code == '23505' && m.contains('customers_owner_name_unique')) {
       return 'A customer with this name already exists.';
     }
     if (e.code == '23503') {
@@ -76,6 +73,7 @@ class SupabaseRemote implements Remote {
         fullName: _text(r['full_name']),
         email: _text(r['email']),
         phone: _text(r['phone']),
+        requestedRole: _text(r['requested_role']),
       );
 
   static String _text(Object? v) => v == null ? '' : '$v';
@@ -118,6 +116,12 @@ class SupabaseRemote implements Remote {
       });
 
   @override
+  Future<bool> ownerExists(String key) => _run(() async {
+        final r = await _c.rpc('owner_exists', params: {'p_key': key});
+        return r == true;
+      });
+
+  @override
   Future<AppUser> signIn(String login, String password) => _run(() async {
         var email = login.trim();
         if (!email.contains('@')) {
@@ -139,7 +143,7 @@ class SupabaseRemote implements Remote {
         final p = await _profile(u.id);
         if (p == null || p.role == 'Pending') {
           await _c.auth.signOut();
-          throw RuleError('Your account is waiting for Admin approval.');
+          throw RuleError('Your account is waiting for your owner\'s approval.');
         }
         return p;
       });
@@ -150,12 +154,14 @@ class SupabaseRemote implements Remote {
           email: d.email,
           password: d.password,
           // Read by the handle_new_user() trigger. The role is NOT trusted from
-          // here: the database decides it (first account = Admin, others Pending).
+          // here: the database decides it (owners start a new factory, GMs are
+          // Pending until their owner approves).
           data: {
             'full_name': d.name,
             'username': d.username,
             'phone': d.phone,
             'requested_role': d.role,
+            'owner_username': d.ownerUsername,
           },
         );
         if (res.session == null || res.user == null) {
@@ -191,6 +197,7 @@ class SupabaseRemote implements Remote {
               'username': d.username,
               'phone': d.phone,
               'requested_role': 'GM',
+              'owner_username': d.ownerUsername,
             },
           }),
         );

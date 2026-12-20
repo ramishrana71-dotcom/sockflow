@@ -69,7 +69,7 @@ void main() {
     await t.tap(find.text('Sign Up').first);
     await t.pump(const Duration(milliseconds: 400));
     await t.pump(const Duration(milliseconds: 400));
-    expect(find.byType(TextFormField), findsNWidgets(6));
+    expect(find.byType(TextFormField), findsNWidgets(7)); // + the owner's username (GM)
     expect(overflow(), 0, reason: 'two-column Sign Up must fit');
     expect(t.takeException(), isNull);
   });
@@ -93,7 +93,7 @@ void main() {
     expect(s.users, isEmpty);
   });
 
-  testWidgets('GM signs up on the Sign Up tab, waits for approval, then logs in with the same username + password', (t) async {
+  testWidgets('GM signs up on the Sign Up tab with his owner\'s username and is in at once, then logs in again with the same username + password', (t) async {
     final store = AppStore();
     SharedPreferences.setMockInitialValues({});
     await signUpAs(store, 'boss', 'Secret12');
@@ -112,30 +112,25 @@ void main() {
     await t.enterText(fields.at(1), 'ali@example.com');
     await t.enterText(fields.at(2), 'ali_gm');
     await t.enterText(fields.at(3), '03211234567');
-    await t.enterText(fields.at(4), 'gmpass1');
+    await t.enterText(fields.at(4), 'boss'); // the owner's username
     await t.enterText(fields.at(5), 'gmpass1');
+    await t.enterText(fields.at(6), 'gmpass1');
     await _tapButton(t, 'Sign Up');
     await t.pump(const Duration(seconds: 1));
 
-    // back on Sign In with the username filled in and a confirmation note
-    expect(store.current, isNull);
-    expect(store.users.firstWhere((u) => u.username == 'ali_gm').isPending, isTrue);
-    expect(find.textContaining('Admin approves'), findsOneWidget);
-    expect(find.text('ali_gm'), findsOneWidget);
+    // no approval: he is a logged-in GM straight away
+    expect(store.current?.username, 'ali_gm');
+    expect(store.current?.role, 'GM');
 
-    // not approved yet -> login refused
-    await t.enterText(find.byType(TextFormField).at(1), 'gmpass1');
-    await _tapButton(t, 'Login');
-    await t.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('waiting for Admin approval'), findsOneWidget);
-
-    // the Admin approves (on his own login) ...
-    await store.login('boss', 'Secret12');
-    await store.approveUser(store.users.firstWhere((u) => u.username == 'ali_gm').id);
+    // later he logs in again with the same username + password
     await store.logout();
     await t.pump();
-
-    // ... and now the same username + password gets in
+    if (find.text('Welcome Back').evaluate().isEmpty) {
+      await t.tap(find.text('Sign In').first);
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pump(const Duration(milliseconds: 400));
+    }
+    await t.enterText(find.byType(TextFormField).at(0), 'ali_gm');
     await t.enterText(find.byType(TextFormField).at(1), 'gmpass1');
     await _tapButton(t, 'Login');
     await t.pump(const Duration(seconds: 1));

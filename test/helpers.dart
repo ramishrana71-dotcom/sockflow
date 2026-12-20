@@ -11,6 +11,7 @@ Future<bool> signUpAs(
   String? email,
   String name = 'Test User',
   String phone = '0300 1234567',
+  String owner = '',
 }) =>
     s.signUp(SignUpData(
       name: name,
@@ -19,6 +20,7 @@ Future<bool> signUpAs(
       phone: phone,
       role: role,
       password: password,
+      ownerUsername: owner,
     ));
 
 /// Admin adds a GM directly (active at once).

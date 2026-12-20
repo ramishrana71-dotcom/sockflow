@@ -47,7 +47,8 @@ class AppStore extends ChangeNotifier {
   AppUser? current;
   bool loaded = false;
 
-  /// True once an Admin account exists (nobody else may create one).
+  /// True once an Admin account exists (local mode only needs this: the device
+  /// holds ONE factory, so it has one owner).
   bool adminExists = false;
 
   /// Message for the login screen (e.g. after an inactivity logout).
@@ -65,8 +66,10 @@ class AppStore extends ChangeNotifier {
   /// Name stamped on every record this user creates.
   String get _me => current?.username ?? '';
 
-  /// The "Create Admin Account" screen is only available before any Admin exists.
-  bool get canCreateAdmin => !adminExists;
+  /// Local mode only: the very first account of a fresh device is the Admin.
+  /// With Supabase every sign-up can be an owner (each has a separate factory),
+  /// so there is no "first run" screen.
+  bool get canCreateAdmin => _remote == null && !adminExists;
 
   /// What a given user (by login name) has entered - shown to the Admin.
   UserStats statsFor(String username, {String email = ''}) {
@@ -250,7 +253,7 @@ class AppStore extends ChangeNotifier {
         if (found == null || found.hash != _hash(found.salt, password)) {
           throw AuthFailed('Invalid username or password.');
         }
-        if (found.isPending) throw RuleError('Your account is waiting for Admin approval.');
+        if (found.isPending) throw RuleError('Your account is waiting for your owner\'s approval.');
         user = found;
       }
     } on AuthFailed {
@@ -275,7 +278,7 @@ class AppStore extends ChangeNotifier {
   }
 
   AppUser _makeUser(String username, String password, String role,
-      {String fullName = '', String email = '', String phone = ''}) {
+      {String fullName = '', String email = '', String phone = '', String requestedRole = ''}) {
     final salt = _newSalt();
     return AppUser(
       id: uid(),
@@ -287,6 +290,7 @@ class AppStore extends ChangeNotifier {
       fullName: fullName.trim(),
       email: email.trim(),
       phone: phone.trim(),
+      requestedRole: requestedRole,
     );
   }
 
@@ -308,20 +312,30 @@ class AppStore extends ChangeNotifier {
   void _validateSignUp(SignUpData d) {
     _validateFields(d);
     if (d.role != 'Admin' && d.role != 'GM') throw RuleError('Choose a role.');
-    if (d.role == 'Admin' && adminExists) {
-      throw RuleError('An Admin already exists. Please choose GM or log in.');
+    if (d.role == 'GM' && d.ownerUsername.trim().isEmpty) {
+      throw RuleError("Enter your owner's username (ask your owner).");
     }
-    if (d.role == 'GM' && !adminExists) {
-      throw RuleError('The first account must be the Admin. Please choose Admin.');
+    if (_remote == null) {
+      // A device without Supabase holds one factory, so it can only have one owner.
+      if (d.role == 'Admin' && adminExists) {
+        throw RuleError('This device already has an owner. Connect Supabase to give every owner a separate factory.');
+      }
+      if (d.role == 'GM' && !adminExists) {
+        throw RuleError('The first account must be the Admin. Please choose Admin.');
+      }
     }
   }
 
-  /// Sign Up. The first account ever becomes THE Admin and is logged in
-  /// straight away (returns true). Every later account is a GM request: it is
-  /// saved but stays 'Pending' until the Admin approves it (returns false), so
-  /// strangers can never read the factory data just by signing up.
+  /// Sign Up.
+  ///  * **Admin (owner):** gets a brand-new factory of their own (separate from
+  ///    every other owner's) and is logged in straight away (returns true).
+  ///    Any number of owners can sign up.
+  ///  * **GM:** must name the owner whose factory they join. They are a GM of
+  ///    that owner at once and are logged in straight away (no approval).
   Future<bool> signUp(SignUpData d) async {
-    if (_remote != null) adminExists = await _remote.adminExists();
+    if (_remote != null) {
+      adminExists = await _remote.adminExists();
+    }
     final data = SignUpData(
       name: d.name.trim(),
       email: d.email.trim(),
@@ -329,6 +343,7 @@ class AppStore extends ChangeNotifier {
       phone: d.phone.trim(),
       role: d.role,
       password: d.password,
+      ownerUsername: d.ownerUsername.trim(),
     );
     _validateSignUp(data);
     final AppUser u;
@@ -336,15 +351,23 @@ class AppStore extends ChangeNotifier {
       if (!await _remote.usernameAvailable(data.username)) {
         throw RuleError('This username is already taken.');
       }
+      if (data.role == 'GM' && !await _remote.ownerExists(data.ownerUsername)) {
+        throw RuleError('No owner found with the username "${data.ownerUsername}". Check it with your owner.');
+      }
       u = await _remote.signUp(data);
     } else {
       _checkUnique(data);
-      u = _makeUser(data.username, data.password, adminExists ? 'Pending' : 'Admin',
-          fullName: data.name, email: data.email, phone: data.phone);
+      if (data.role == 'GM') {
+        final owner = users.where((x) => x.isAdmin && (normKey(x.username) == normKey(data.ownerUsername) || normKey(x.email) == normKey(data.ownerUsername)));
+        if (owner.isEmpty) {
+          throw RuleError('No owner found with the username "${data.ownerUsername}". Check it with your owner.');
+        }
+      }
+      u = _makeUser(data.username, data.password, data.role == 'Admin' ? 'Admin' : 'GM',
+          fullName: data.name, email: data.email, phone: data.phone, requestedRole: data.role);
       users.add(u);
     }
     if (u.isPending) {
-      if (data.role == 'Admin') adminExists = true; // somebody else got there first
       _commit(); // local mode: persist the request
       return false;
     }
@@ -352,7 +375,7 @@ class AppStore extends ChangeNotifier {
     notice = null;
     current = u;
     if (_remote != null) await _loadRemote();
-    _commit('Admin account created: ${u.username}');
+    _commit(u.isAdmin ? 'Owner account created: ${u.username}' : 'GM joined: ${u.username}');
     await _setSession(u);
     return true;
   }
@@ -368,6 +391,8 @@ class AppStore extends ChangeNotifier {
       phone: d.phone.trim(),
       role: 'GM',
       password: d.password,
+      // the new GM joins THIS owner's factory
+      ownerUsername: current?.username ?? '',
     );
     _validateFields(data);
     if (_remote != null) {
@@ -384,14 +409,15 @@ class AppStore extends ChangeNotifier {
     _commit('GM added: ${data.username}');
   }
 
-  /// Admin approves a signed-up account: it becomes a GM and can log in.
+  /// The owner approves a GM request of their own factory; the GM can log in
+  /// from then on.
   Future<void> approveUser(String id) async {
     if (!isAdmin) throw RuleError('Only an Admin can approve accounts.');
     final u = _userById(id);
     if (u == null || !u.isPending) return;
     if (_remote != null) await _remote.approveUser(id);
     u.role = 'GM';
-    _commit('Account approved: ${u.username}');
+    _commit('GM approved: ${u.username}');
   }
 
   Future<void> deleteUser(String id) async {

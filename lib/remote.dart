@@ -13,9 +13,13 @@ class SignUpData {
   final String username;
   final String phone;
 
-  /// Role the person asks for: 'Admin' (only while no Admin exists) or 'GM'.
+  /// Role the person asks for: 'Admin' (an owner with a separate factory of
+  /// their own) or 'GM' (works in an owner's factory once approved).
   final String role;
   final String password;
+
+  /// For a GM: the owner (username or e-mail) whose factory the GM joins.
+  final String ownerUsername;
   const SignUpData({
     required this.name,
     required this.email,
@@ -23,6 +27,7 @@ class SignUpData {
     required this.phone,
     required this.role,
     required this.password,
+    this.ownerUsername = '',
   });
 }
 
@@ -58,18 +63,21 @@ abstract class Remote {
   Future<bool> adminExists();
   Future<bool> usernameAvailable(String username);
 
+  /// Is there an owner with this username / e-mail? (a GM must name one)
+  Future<bool> ownerExists(String key);
+
   /// [login] is a username or an e-mail address.
   Future<AppUser> signIn(String login, String password);
 
-  /// Creates the account. The first account ever becomes the Admin; every
-  /// later one comes back with role 'Pending' (and is signed out again) until
-  /// the Admin approves it.
+  /// Creates the account. An owner (Admin) gets a brand-new factory and is
+  /// logged in; a GM comes back with role 'Pending' (and is signed out again)
+  /// until the owner approves it.
   Future<AppUser> signUp(SignUpData d);
   Future<void> signOut();
   /// Admin creates a GM directly (active at once, no approval needed).
   Future<void> createStaff(SignUpData d);
 
-  /// Admin approves a Pending account (becomes GM).
+  /// The owner approves a Pending GM of their own factory.
   Future<void> approveUser(String id);
   Future<void> removeUser(String id);
 

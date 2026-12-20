@@ -26,6 +26,7 @@ class _LoginScreenState extends State<LoginScreen>
   final _email = TextEditingController();
   final _username = TextEditingController();
   final _phone = TextEditingController();
+  final _owner = TextEditingController(); // a GM names the owner whose factory they join
   // both
   final _pass = TextEditingController();
   final _pass2 = TextEditingController();
@@ -54,6 +55,7 @@ class _LoginScreenState extends State<LoginScreen>
     _bg.dispose();
     for (final c in [
       _loginId,
+      _owner,
       _name,
       _email,
       _username,
@@ -65,6 +67,12 @@ class _LoginScreenState extends State<LoginScreen>
     }
     super.dispose();
   }
+
+  /// Owners start a factory of their own, so that is the default on a Supabase
+  /// connection. A device without Supabase has one owner: after the first
+  /// account the only thing left to sign up as is a GM.
+  String _defaultRole(AppStore store) =>
+      (store.isRemote || store.canCreateAdmin) ? 'Admin' : 'GM';
 
   void _setMode(bool signUp) {
     _lockTimer?.cancel();
@@ -91,7 +99,7 @@ class _LoginScreenState extends State<LoginScreen>
     });
     try {
       if (signingUp) {
-        final role = _role ?? (store.canCreateAdmin ? 'Admin' : 'GM');
+        final role = _role ?? _defaultRole(store);
         final loggedIn = await store.signUp(
           SignUpData(
             name: _name.text,
@@ -100,17 +108,18 @@ class _LoginScreenState extends State<LoginScreen>
             phone: _phone.text,
             role: role,
             password: _pass.text,
+            ownerUsername: _owner.text,
           ),
         );
         if (!loggedIn && mounted) {
-          // Saved, but the Admin has to approve it first.
+          // Saved, but not logged in (only old accounts that were still waiting).
           final user = _username.text.trim();
           setState(() {
             _signUp = false;
             _loginId.text = user;
             _info =
-                'Account created! You can log in as "$user" as soon as the Admin approves it.';
-            for (final c in [_name, _email, _username, _phone, _pass, _pass2]) {
+                'Account created! You can log in as "$user".';
+            for (final c in [_name, _email, _username, _phone, _owner, _pass, _pass2]) {
               c.clear();
             }
             _role = null;
@@ -182,7 +191,7 @@ class _LoginScreenState extends State<LoginScreen>
     final firstRun = store.canCreateAdmin;
     // Before any Admin exists the only sensible thing is "create the Admin".
     final registering = firstRun || (_signUp ?? false);
-    final role = _role ?? (firstRun ? 'Admin' : 'GM');
+    final role = _role ?? _defaultRole(store);
     final size = MediaQuery.sizeOf(context);
     // Shrink the header on shorter windows so the form fits without scrolling.
     final compact = size.height < 960;
@@ -494,33 +503,57 @@ class _LoginScreenState extends State<LoginScreen>
                                           validator: phoneError,
                                         ),
                                       ),
-                                      DropdownButtonFormField<String>(
-                                        key: ValueKey('role-$firstRun'),
-                                        initialValue: role,
-                                        decoration: InputDecoration(
-                                          labelText: 'Role',
-                                          prefixIcon: const Icon(
-                                            Icons.admin_panel_settings_rounded,
+                                      _pair(
+                                        wide,
+                                        DropdownButtonFormField<String>(
+                                          key: ValueKey('role-$firstRun-$role'),
+                                          isExpanded: true,
+                                          initialValue: role,
+                                          decoration: InputDecoration(
+                                            labelText: 'Role',
+                                            prefixIcon: const Icon(
+                                              Icons.admin_panel_settings_rounded,
+                                            ),
+                                            helperText: role == 'Admin'
+                                                ? 'You get your own separate factory.'
+                                                : 'Works in your owner\'s factory.',
+                                            helperMaxLines: 2,
                                           ),
-                                          helperText: firstRun
-                                              ? 'The first account is the Admin.'
-                                              : 'An Admin already exists. The Admin approves new GM accounts.',
-                                          helperMaxLines: 2,
+                                          items: [
+                                            DropdownMenuItem(
+                                              value: 'Admin',
+                                              enabled: store.isRemote || firstRun,
+                                              child: const Text('Admin (owner)'),
+                                            ),
+                                            DropdownMenuItem(
+                                              value: 'GM',
+                                              enabled: store.isRemote || !firstRun,
+                                              child: const Text('GM'),
+                                            ),
+                                          ],
+                                          onChanged: (v) =>
+                                              setState(() => _role = v),
                                         ),
-                                        items: [
-                                          DropdownMenuItem(
-                                            value: 'Admin',
-                                            enabled: firstRun,
-                                            child: const Text('Admin'),
-                                          ),
-                                          DropdownMenuItem(
-                                            value: 'GM',
-                                            enabled: !firstRun,
-                                            child: const Text('GM'),
-                                          ),
-                                        ],
-                                        onChanged: (v) =>
-                                            setState(() => _role = v),
+                                        role == 'GM'
+                                            ? TextFormField(
+                                                controller: _owner,
+                                                textInputAction:
+                                                    TextInputAction.next,
+                                                decoration: const InputDecoration(
+                                                  labelText: "Owner's username",
+                                                  helperText:
+                                                      'Ask your owner for it.',
+                                                  prefixIcon: Icon(
+                                                    Icons.supervisor_account_rounded,
+                                                  ),
+                                                ),
+                                                validator: (v) =>
+                                                    (v == null || v.trim().isEmpty)
+                                                    ? "Enter your owner's username"
+                                                    : null,
+                                              )
+                                            : const SizedBox.shrink(),
+                                        gap: false,
                                       ),
                                       const SizedBox(height: 14),
                                       _pair(
@@ -641,7 +674,7 @@ class _LoginScreenState extends State<LoginScreen>
                                           const SizedBox(width: 8),
                                           const Expanded(
                                             child: Text(
-                                              'New GM accounts can log in once the Admin has approved them.',
+                                              'A GM joins the owner they name and starts working at once.',
                                               style: TextStyle(
                                                 color: AppColors.muted,
                                                 fontSize: 12.5,
@@ -697,7 +730,11 @@ class _LoginScreenState extends State<LoginScreen>
     if (!wide) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [a, const SizedBox(height: 14), b, tail],
+        children: [
+          a,
+          if (b is! SizedBox) ...[const SizedBox(height: 14), b],
+          tail,
+        ],
       );
     }
     return Column(

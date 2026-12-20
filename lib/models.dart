@@ -14,6 +14,9 @@ class AppUser {
   String email;
   String phone;
 
+  /// Role asked for at sign-up ('Admin' or 'GM'); the Admin grants it on approval.
+  String requestedRole;
+
   AppUser({
     required this.id,
     required this.username,
@@ -24,6 +27,7 @@ class AppUser {
     this.fullName = '',
     this.email = '',
     this.phone = '',
+    this.requestedRole = '',
   });
 
   bool get isAdmin => role == 'Admin';
@@ -42,6 +46,7 @@ class AppUser {
         'fullName': fullName,
         'email': email,
         'phone': phone,
+        'requestedRole': requestedRole,
       };
 
   factory AppUser.fromJson(Map<String, dynamic> j) => AppUser(
@@ -54,6 +59,7 @@ class AppUser {
         fullName: (j['fullName'] ?? '') as String,
         email: (j['email'] ?? '') as String,
         phone: (j['phone'] ?? '') as String,
+        requestedRole: (j['requestedRole'] ?? '') as String,
       );
 }
 

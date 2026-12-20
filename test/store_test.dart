@@ -167,14 +167,21 @@ void main() {
     expect(s.stockOf('Lofer'), 0);
   });
 
-  test('only one Admin: a second Admin cannot be created', () async {
+  test('local mode: one owner per device; a GM needs that owner\'s username and joins at once', () async {
     final s = AppStore();
     expect(s.canCreateAdmin, isTrue);
     await signUpAs(s, 'first', 'secret1');
     expect(s.canCreateAdmin, isFalse);
     await s.logout();
+    // a second owner is not possible without Supabase (it would share the data)
     await expectLater(signUpAs(s, 'second', 'secret2'), throwsA(isA<RuleError>()));
-    expect(s.users.where((u) => u.isAdmin).length, 1);
+    // a GM must name an existing owner
+    await expectLater(signUpAs(s, 'gmx', 'secret4', role: 'GM'), throwsA(isA<RuleError>()));
+    await expectLater(signUpAs(s, 'gmx', 'secret4', role: 'GM', owner: 'nobody'), throwsA(isA<RuleError>()));
+    // no approval: the GM is in straight away
+    expect(await signUpAs(s, 'gmx', 'secret4', role: 'GM', owner: 'first'), isTrue);
+    expect(s.current!.role, 'GM');
+    expect(s.users.firstWhere((x) => x.username == 'gmx').role, 'GM');
   });
 
   test('sign up: Admin first, then GM requests wait for approval, then log in with username + password', () async {
@@ -186,16 +193,11 @@ void main() {
     expect(s.current!.phone, '+92 300 1234567');
     await s.logout();
 
-    // a GM signs up: saved, but NOT logged in and cannot log in yet
-    expect(await signUpAs(s, 'Ali_GM', 'gmpass1', role: 'GM'), isFalse);
-    expect(s.current, isNull);
-    await expectLater(s.login('ali_gm', 'gmpass1'), throwsA(isA<RuleError>()));
-
-    // the Admin approves
-    await s.login('boss', 'Secret12');
+    // a GM signs up: active and logged in at once, no approval
+    expect(await signUpAs(s, 'Ali_GM', 'gmpass1', role: 'GM', owner: 'boss'), isTrue);
+    expect(s.current!.role, 'GM');
     final ali = s.users.firstWhere((u) => u.username == 'Ali_GM');
-    expect(ali.isPending, isTrue);
-    await s.approveUser(ali.id);
+    expect(ali.isPending, isFalse);
     await s.logout();
 
     // now the GM logs in with exactly what was typed at sign-up (username is not case sensitive)
@@ -224,17 +226,19 @@ void main() {
     await signUpAs(s, 'boss', 'secret1', email: 'boss@x.com');
     await s.logout();
     // duplicate username / email are refused
-    await expectLater(signUpAs(s, 'BOSS', 'secret1', role: 'GM', email: 'other@x.com'), throwsA(isA<RuleError>()));
-    await expectLater(signUpAs(s, 'other', 'secret1', role: 'GM', email: 'boss@x.com'), throwsA(isA<RuleError>()));
+    await expectLater(signUpAs(s, 'BOSS', 'secret1', role: 'GM', owner: 'boss', email: 'other@x.com'), throwsA(isA<RuleError>()));
+    await expectLater(signUpAs(s, 'other', 'secret1', role: 'GM', owner: 'boss', email: 'boss@x.com'), throwsA(isA<RuleError>()));
     expect(s.users.length, 1);
   });
 
-  test('Admin can reject a pending sign-up', () async {
+  test('Admin can remove a GM who signed up', () async {
     final s = AppStore();
     await signUpAs(s, 'boss', 'secret1');
-    await signUpAs(s, 'temp', 'secret2', role: 'GM');
-    final pending = s.users.firstWhere((u) => u.username == 'temp');
-    await s.deleteUser(pending.id);
+    await signUpAs(s, 'temp', 'secret2', role: 'GM', owner: 'boss');
+    await s.logout();
+    await s.login('boss', 'secret1');
+    final gm = s.users.firstWhere((u) => u.username == 'temp');
+    await s.deleteUser(gm.id);
     expect(s.users.any((u) => u.username == 'temp'), isFalse);
   });
 

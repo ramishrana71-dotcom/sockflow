@@ -39,7 +39,7 @@ void main() {
     expect(find.textContaining('1 records entered'), findsOneWidget);
   });
 
-  testWidgets('Admin sees a sign-up request and approves it', (t) async {
+  testWidgets('A GM who signed up himself shows in the list of his owner at once, no approval', (t) async {
     SharedPreferences.setMockInitialValues({});
     t.view.physicalSize = const Size(420, 900);
     t.view.devicePixelRatio = 1;
@@ -51,7 +51,8 @@ void main() {
     final s = AppStore();
     await signUpAs(s, 'boss', 'secret1');
     await s.logout();
-    await signUpAs(s, 'sara_gm', 'secret2', role: 'GM', name: 'Sara Khan', phone: '03211234567');
+    await signUpAs(s, 'sara_gm', 'secret2', role: 'GM', owner: 'boss', name: 'Sara Khan', phone: '03211234567');
+    await s.logout();
     await s.login('boss', 'secret1');
 
     await t.pumpWidget(StoreScope(
@@ -60,12 +61,10 @@ void main() {
     ));
     await t.pumpAndSettle();
 
-    expect(find.textContaining('Waiting for approval (1)'), findsOneWidget);
+    expect(find.textContaining('Waiting for approval'), findsNothing);
+    expect(find.byTooltip('Approve as GM'), findsNothing);
     expect(find.text('Sara Khan'), findsOneWidget);
     expect(find.textContaining('03211234567'), findsOneWidget);
-    await t.tap(find.byTooltip('Approve as GM'));
-    await t.pumpAndSettle();
-    expect(find.textContaining('Waiting for approval'), findsNothing);
     expect(s.users.firstWhere((u) => u.username == 'sara_gm').role, 'GM');
   });
 

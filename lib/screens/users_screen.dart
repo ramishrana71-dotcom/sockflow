@@ -25,10 +25,10 @@ class UsersScreen extends StatelessWidget {
         const ModuleBanner(
           icon: Icons.admin_panel_settings_rounded,
           title: 'User Management',
-          subtitle: 'Admin and GM accounts. Only an Admin can change these.',
+          subtitle: 'Your GM accounts. Only the owner can change these.',
           color: AppColors.indigo,
         ),
-        const SectionTitle('Accounts'),
+        const SectionTitle('Owner'),
         for (final u in s.users.where((u) => u.isAdmin))
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -106,7 +106,7 @@ class _UserCard extends StatelessWidget {
                   [
                     if (u.username.isNotEmpty) '@${u.username}',
                     if (u.phone.isNotEmpty) u.phone,
-                    u.isAdmin ? 'Owner of this factory account' : fmtDate(u.createdAt),
+                    u.isAdmin ? 'Owner' : (u.isPending ? 'Waiting for your approval' : fmtDate(u.createdAt)),
                   ].join('  -  '),
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
