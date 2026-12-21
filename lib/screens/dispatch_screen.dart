@@ -33,7 +33,7 @@ class DispatchScreen extends StatelessWidget {
         const ModuleBanner(
           icon: Icons.local_shipping_rounded,
           title: 'Dispatch & Invoices',
-          subtitle: 'Ship stock, then preview, print or share the invoice.',
+          subtitle: 'Ship many items on ONE invoice, then print or share it.',
           color: AppColors.cyan,
         ),
         const SectionTitle('Dispatch Summary'),
@@ -57,26 +57,28 @@ class DispatchScreen extends StatelessWidget {
             child: EmptyState(
               icon: Icons.local_shipping_outlined,
               title: 'No dispatches yet',
-              hint: 'Tap "New Dispatch" to ship stock and create an invoice.',
+              hint: 'Tap "New Dispatch" to ship one or many items on a single invoice.',
             ),
           )
         else
           ResponsiveGrid(minTileWidth: 340, children: [
-            for (final d in s.dispatches) _DispatchCard(d: d, store: s),
+            for (final g in s.invoices) _InvoiceCard(items: g, store: s),
           ]),
       ],
     );
   }
 }
 
-class _DispatchCard extends StatelessWidget {
-  final Dispatch d;
+class _InvoiceCard extends StatelessWidget {
+  final List<Dispatch> items;
   final AppStore store;
-  const _DispatchCard({required this.d, required this.store});
+  const _InvoiceCard({required this.items, required this.store});
+
+  Dispatch get _first => items.first;
 
   Customer? get _customer {
     for (final c in store.customers) {
-      if (c.id == d.customerId) return c;
+      if (c.id == _first.customerId) return c;
     }
     return null;
   }
@@ -91,24 +93,45 @@ class _DispatchCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pairs = items.fold<int>(0, (a, d) => a + d.pairs);
+    final bill = items.fold<double>(0, (a, d) => a + d.amount);
     return AppCard(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(
-            child: Text(d.customerName,
+            child: Text(_first.customerName,
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: AppColors.ink)),
           ),
-          Pill(d.invoiceNo, color: AppColors.purple),
+          Pill(_first.invoiceNo, color: AppColors.purple),
         ]),
         const SizedBox(height: 4),
-        Text('${d.article}  -  ${fmtDate(d.date)}', style: const TextStyle(color: AppColors.muted)),
-        ByTag(d.by),
+        Text('${items.length} ${items.length == 1 ? 'item' : 'items'}  -  ${fmtDate(_first.date)}',
+            style: const TextStyle(color: AppColors.muted)),
+        ByTag(_first.by),
+        const SizedBox(height: 10),
+        for (final d in items)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(children: [
+              const Icon(Icons.circle, size: 6, color: AppColors.muted),
+              const SizedBox(width: 8),
+              Expanded(child: Text(d.article, overflow: TextOverflow.ellipsis)),
+              const SizedBox(width: 8),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('${trimNum(pairsToDozen(d.pairs))} doz  -  ${fmtMoney(d.amount)}',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                ),
+              ),
+            ]),
+          ),
         const SizedBox(height: 12),
         Wrap(spacing: 18, runSpacing: 8, children: [
-          _kv('Quantity', '${trimNum(pairsToDozen(d.pairs))} Dozen'),
-          _kv('Stock Deducted', '${fmtInt(d.pairs)} pairs'),
-          _kv('Bill', fmtMoney(d.amount)),
-          _kv('Tracking', d.tracking),
+          _kv('Total Quantity', '${trimNum(pairsToDozen(pairs))} Dozen'),
+          _kv('Stock Deducted', '${fmtInt(pairs)} pairs'),
+          _kv('Invoice Total', fmtMoney(bill)),
+          _kv('Tracking', _first.tracking),
         ]),
         const Divider(height: 24),
         Row(children: [
@@ -116,7 +139,7 @@ class _DispatchCard extends StatelessWidget {
             child: OutlinedButton.icon(
               icon: const Icon(Icons.print_rounded),
               label: const Text('Preview'),
-              onPressed: () => _run(context, () => previewInvoice(store.businessName, d, _customer)),
+              onPressed: () => _run(context, () => previewInvoice(store.businessName, items, _customer)),
             ),
           ),
           const SizedBox(width: 10),
@@ -124,7 +147,7 @@ class _DispatchCard extends StatelessWidget {
             child: FilledButton.icon(
               icon: const Icon(Icons.share_rounded),
               label: const Text('Share'),
-              onPressed: () => _run(context, () => shareInvoice(store.businessName, d, _customer)),
+              onPressed: () => _run(context, () => shareInvoice(store.businessName, items, _customer)),
             ),
           ),
         ]),
@@ -138,6 +161,27 @@ class _DispatchCard extends StatelessWidget {
       ]);
 }
 
+/// Editable state of one item row inside the dispatch dialog.
+class _Line {
+  final int id;
+  final TextEditingController qty = TextEditingController();
+  final TextEditingController amount = TextEditingController();
+  String? article;
+  String? orderId;
+  String unit = 'Dozen';
+  _Line(this.id);
+
+  int get pairs {
+    final q = parseNum(qty.text) ?? 0;
+    return unit == 'Dozen' ? dozenToPairs(q) : q.round();
+  }
+
+  void dispose() {
+    qty.dispose();
+    amount.dispose();
+  }
+}
+
 class DispatchDialog extends StatefulWidget {
   final AppStore store;
   const DispatchDialog({super.key, required this.store});
@@ -148,75 +192,93 @@ class DispatchDialog extends StatefulWidget {
 
 class _DispatchDialogState extends State<DispatchDialog> {
   final _form = GlobalKey<FormState>();
-  late final TextEditingController _qty = TextEditingController();
-  final _amount = TextEditingController();
   late final TextEditingController _tracking =
       TextEditingController(text: widget.store.suggestTracking());
+  final List<_Line> _lines = [];
+  int _nextId = 0;
   String? _customerId;
-  String? _orderId;
-  String? _article;
-  String _unit = 'Dozen';
   DateTime _date = DateTime.now();
   bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-    _qty.addListener(() => setState(() {}));
+    _addLine();
   }
 
   @override
   void dispose() {
-    _qty.dispose();
-    _amount.dispose();
     _tracking.dispose();
+    for (final l in _lines) {
+      l.dispose();
+    }
     super.dispose();
   }
 
-  int get _pairs {
-    final q = parseNum(_qty.text) ?? 0;
-    return _unit == 'Dozen' ? dozenToPairs(q) : q.round();
+  void _addLine() {
+    final l = _Line(_nextId++);
+    l.qty.addListener(() {
+      if (mounted) setState(() {});
+    });
+    _lines.add(l);
   }
 
-  String _fmtQty(int pairs) => _unit == 'Dozen' ? trimNum(pairsToDozen(pairs)) : '$pairs';
-
-  Order? get _order {
-    if (_orderId == null) return null;
+  Order? _order(String? id) {
+    if (id == null) return null;
     for (final o in widget.store.orders) {
-      if (o.id == _orderId) return o;
+      if (o.id == id) return o;
     }
     return null;
   }
 
-  void _pickOrder(String? id) {
+  void _pickOrder(_Line l, String? id) {
     setState(() {
-      _orderId = id;
-      final o = _order;
+      l.orderId = id;
+      final o = _order(id);
       if (o != null) {
-        _article = o.article;
+        l.article = o.article;
         final rem = widget.store.remainingForOrder(o);
-        _qty.text = _fmtQty(rem);
-        _amount.text = trimNum(o.pairs == 0 ? 0 : o.amount * rem / o.pairs);
+        l.qty.text = l.unit == 'Dozen' ? trimNum(pairsToDozen(rem)) : '$rem';
+        l.amount.text = trimNum(o.pairs == 0 ? 0 : o.amount * rem / o.pairs);
       }
     });
   }
+
+  /// Pairs of [article] already used by the OTHER item rows.
+  int _usedElsewhere(_Line me, String article) {
+    final k = normKey(article);
+    var n = 0;
+    for (final l in _lines) {
+      if (!identical(l, me) && l.article != null && normKey(l.article!) == k) n += l.pairs;
+    }
+    return n;
+  }
+
+  double get _total => _lines.fold(0.0, (a, l) => a + (parseNum(l.amount.text) ?? 0));
+  int get _totalPairs => _lines.fold(0, (a, l) => a + l.pairs);
 
   Future<void> _save() async {
     if (_saving || !_form.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
-      final d = await widget.store.addDispatch(
+      final created = await widget.store.addDispatchBatch(
         customerId: _customerId ?? '',
-        article: _article ?? '',
-        pairs: _pairs,
-        amount: parseNum(_amount.text)!,
         tracking: _tracking.text,
         date: _date,
-        orderId: _orderId,
+        lines: [
+          for (final l in _lines)
+            DispatchLine(
+              article: l.article ?? '',
+              pairs: l.pairs,
+              amount: parseNum(l.amount.text) ?? 0,
+              orderId: l.orderId,
+            ),
+        ],
       );
       if (!mounted) return;
       Navigator.pop(context);
-      toast(context, 'Dispatched. Invoice ${d.invoiceNo} created.');
+      toast(context, 'Dispatched ${created.length} ${created.length == 1 ? 'item' : 'items'}. '
+          'One invoice ${created.first.invoiceNo} created.');
     } on RuleError catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -224,13 +286,130 @@ class _DispatchDialogState extends State<DispatchDialog> {
     }
   }
 
+  Widget _lineCard(int index, _Line l, List<Order> openOrders, List<String> names) {
+    final store = widget.store;
+    final stock = l.article == null ? null : store.stockOf(l.article!) - _usedElsewhere(l, l.article!);
+    return Container(
+      key: ValueKey('line-${l.id}'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.purple.withValues(alpha: 0.25)),
+        color: AppColors.purple.withValues(alpha: 0.04),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Pill('Item ${index + 1}', color: AppColors.purple),
+          const Spacer(),
+          if (_lines.length > 1)
+            IconButton(
+              tooltip: 'Remove this item',
+              icon: const Icon(Icons.delete_outline_rounded, color: AppColors.red),
+              onPressed: () => setState(() {
+                _lines.remove(l);
+                l.dispose();
+              }),
+            ),
+        ]),
+        if (openOrders.isNotEmpty) ...[
+          DropdownButtonFormField<String?>(
+            key: ValueKey('order-${l.id}-$_customerId'),
+            initialValue: l.orderId,
+            isExpanded: true,
+            decoration: const InputDecoration(
+                labelText: 'Fulfil order (optional)', prefixIcon: Icon(Icons.assignment_rounded)),
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('No order - direct dispatch')),
+              for (final o in openOrders)
+                DropdownMenuItem<String?>(
+                  value: o.id,
+                  child: Text('${o.article} - ${fmtInt(store.remainingForOrder(o))} pairs left',
+                      overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) => _pickOrder(l, v),
+          ),
+          const SizedBox(height: 12),
+        ],
+        DropdownButtonFormField<String>(
+          key: ValueKey('article-${l.id}-${l.article}-${l.orderId}'),
+          initialValue: l.article,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Product / Article', prefixIcon: Icon(Icons.checkroom_rounded)),
+          items: [
+            for (final n in names)
+              DropdownMenuItem(
+                value: n,
+                child: Text('$n  (${fmtInt(store.stockOf(n))} pairs in stock)', overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: l.orderId != null ? null : (v) => setState(() => l.article = v),
+          validator: (v) => v == null ? 'Select a product' : null,
+        ),
+        if (stock != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'Available: ${fmtInt(stock)} pairs (${trimNum(pairsToDozen(stock))} Dozen)',
+              style: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 13,
+                color: l.pairs > stock ? AppColors.red : AppColors.green,
+              ),
+            ),
+          ),
+        const SizedBox(height: 12),
+        Row(children: [
+          Expanded(
+            flex: 4,
+            child: DropdownButtonFormField<String>(
+              initialValue: l.unit,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Unit'),
+              items: const [
+                DropdownMenuItem(value: 'Dozen', child: Text('Dozen')),
+                DropdownMenuItem(value: 'Pairs', child: Text('Pairs')),
+              ],
+              onChanged: (v) => setState(() => l.unit = v ?? 'Dozen'),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 5,
+            child: TextFormField(
+              controller: l.qty,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Quantity'),
+              validator: (v) => requiredNum(v),
+            ),
+          ),
+        ]),
+        Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 12),
+          child: Text(
+            l.pairs > 0 ? 'Stock deduction: ${fmtInt(l.pairs)} pairs' : '1 Dozen = $pairsPerDozen Pairs',
+            style: const TextStyle(color: AppColors.purple, fontWeight: FontWeight.w700, fontSize: 13),
+          ),
+        ),
+        TextFormField(
+          controller: l.amount,
+          onChanged: (_) => setState(() {}),
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'Amount for this item (Rs.)', prefixIcon: Icon(Icons.payments_rounded)),
+          validator: (v) => requiredNum(v, allowZero: true),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = widget.store;
-    final stock = _article == null ? null : store.stockOf(_article!);
     final names = [
       for (final i in store.stockItems)
-        if (i.pairs > 0 || i.name == _article) i.name,
+        if (i.pairs > 0 || _lines.any((l) => l.article == i.name)) i.name,
     ];
     final openOrders = _customerId == null ? <Order>[] : store.openOrdersFor(_customerId!);
 
@@ -240,10 +419,10 @@ class _DispatchDialogState extends State<DispatchDialog> {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: const Text('New Dispatch'),
       content: SizedBox(
-        width: 460,
+        width: 480,
         child: Form(
           key: _form,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             DropdownButtonFormField<String>(
               initialValue: _customerId,
               isExpanded: true,
@@ -251,108 +430,11 @@ class _DispatchDialogState extends State<DispatchDialog> {
               items: [for (final c in store.customers) DropdownMenuItem(value: c.id, child: Text(c.name))],
               onChanged: (v) => setState(() {
                 _customerId = v;
-                _orderId = null;
+                for (final l in _lines) {
+                  l.orderId = null;
+                }
               }),
               validator: (v) => v == null ? 'Select a customer' : null,
-            ),
-            if (openOrders.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              DropdownButtonFormField<String?>(
-                key: ValueKey('order-$_customerId'),
-                initialValue: _orderId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                    labelText: 'Fulfil order (optional)', prefixIcon: Icon(Icons.assignment_rounded)),
-                items: [
-                  const DropdownMenuItem<String?>(value: null, child: Text('No order - direct dispatch')),
-                  for (final o in openOrders)
-                    DropdownMenuItem<String?>(
-                      value: o.id,
-                      child: Text(
-                        '${o.article} - ${fmtInt(store.remainingForOrder(o))} pairs left',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: _pickOrder,
-              ),
-            ],
-            const SizedBox(height: 14),
-            DropdownButtonFormField<String>(
-              key: ValueKey('article-$_article-$_orderId'),
-              initialValue: _article,
-              isExpanded: true,
-              decoration: const InputDecoration(labelText: 'Product / Article', prefixIcon: Icon(Icons.checkroom_rounded)),
-              items: [
-                for (final n in names)
-                  DropdownMenuItem(
-                    value: n,
-                    child: Text('$n  (${fmtInt(store.stockOf(n))} pairs in stock)', overflow: TextOverflow.ellipsis),
-                  ),
-              ],
-              onChanged: _orderId != null ? null : (v) => setState(() => _article = v),
-              validator: (v) => v == null ? 'Select a product' : null,
-            ),
-            if (stock != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'Available: ${fmtInt(stock)} pairs (${trimNum(pairsToDozen(stock))} Dozen)',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                      color: _pairs > stock ? AppColors.red : AppColors.green,
-                    ),
-                  ),
-                ),
-              ),
-            const SizedBox(height: 14),
-            Row(children: [
-              Expanded(
-                flex: 4,
-                child: DropdownButtonFormField<String>(
-                  initialValue: _unit,
-                  isExpanded: true,
-                  decoration: const InputDecoration(labelText: 'Unit'),
-                  items: const [
-                    DropdownMenuItem(value: 'Dozen', child: Text('Dozen')),
-                    DropdownMenuItem(value: 'Pairs', child: Text('Pairs')),
-                  ],
-                  onChanged: (v) => setState(() => _unit = v ?? 'Dozen'),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 5,
-                child: TextFormField(
-                  controller: _qty,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Quantity'),
-                  validator: (v) => requiredNum(v),
-                ),
-              ),
-            ]),
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  _pairs > 0
-                      ? 'Stock deduction: ${fmtInt(_pairs)} pairs'
-                      : '1 Dozen = $pairsPerDozen Pairs',
-                  style: const TextStyle(color: AppColors.purple, fontWeight: FontWeight.w700, fontSize: 13),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            TextFormField(
-              controller: _amount,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                  labelText: 'Bill Amount (Rs.)', prefixIcon: Icon(Icons.payments_rounded)),
-              validator: (v) => requiredNum(v, allowZero: true),
             ),
             const SizedBox(height: 14),
             TextFormField(
@@ -362,12 +444,45 @@ class _DispatchDialogState extends State<DispatchDialog> {
             ),
             const SizedBox(height: 14),
             DateField(label: 'Dispatch Date', value: _date, onChanged: (d) => setState(() => _date = d)),
+            const SizedBox(height: 18),
+            const Text('Items on this invoice',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: AppColors.ink)),
+            const SizedBox(height: 8),
+            for (var i = 0; i < _lines.length; i++) _lineCard(i, _lines[i], openOrders, names),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add another item'),
+              onPressed: () => setState(_addLine),
+            ),
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                color: AppColors.green.withValues(alpha: 0.10),
+              ),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    '${_lines.length} ${_lines.length == 1 ? 'item' : 'items'}  -  '
+                    '${trimNum(pairsToDozen(_totalPairs))} Dozen',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  Text('Total ${fmtMoney(_total)}',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16)),
+                ],
+              ),
+            ),
           ]),
         ),
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: _saving ? null : _save, child: const Text('Dispatch')),
+        FilledButton(onPressed: _saving ? null : _save, child: const Text('Create Invoice')),
       ],
     );
   }

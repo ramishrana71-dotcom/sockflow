@@ -206,6 +206,7 @@ class FakeRemote implements Remote {
     required String tracking,
     required DateTime date,
     String? orderId,
+    String? invoiceNo,
   }) async {
     final f = _d;
     // Authoritative stock check, like the SQL function (this factory's data only).
@@ -218,7 +219,7 @@ class FakeRemote implements Remote {
     if (c.isEmpty) throw RuleError('Please select a customer.');
     final d = Dispatch(
       id: uid(),
-      invoiceNo: 'INV-SRV-${(++s.seq).toString().padLeft(4, '0')}',
+      invoiceNo: invoiceNo ?? 'INV-SRV-${(++s.seq).toString().padLeft(4, '0')}',
       tracking: tracking,
       date: date,
       customerId: customerId,

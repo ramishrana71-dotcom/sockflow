@@ -279,6 +279,15 @@ class Dispatch {
       );
 }
 
+/// One item (product line) on a multi-item invoice.
+class DispatchLine {
+  final String article;
+  final int pairs;
+  final double amount;
+  final String? orderId;
+  const DispatchLine({required this.article, required this.pairs, required this.amount, this.orderId});
+}
+
 /// Manual finished-stock change (opening stock, correction, damage...).
 /// [pairs] is signed: positive adds stock, negative removes it.
 class StockAdjustment {

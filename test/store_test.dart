@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sockflow_app/models.dart';
 import 'package:sockflow_app/store.dart';
 import 'package:sockflow_app/util.dart';
 import 'package:sockflow_app/remote.dart' show SignUpData;
@@ -80,6 +81,36 @@ void main() {
     final a = await s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 12, amount: 1, tracking: '', date: DateTime.now());
     final b = await s.addDispatch(customerId: c.id, article: 'Ankle', pairs: 12, amount: 1, tracking: '', date: DateTime.now());
     expect(a.invoiceNo == b.invoiceNo, isFalse);
+  });
+
+  test('many items go on ONE invoice', () async {
+    final s = await seeded();
+    await s.addProduction(
+        date: DateTime(2026, 12, 14), article: 'Lofer', machine: '02', totalPairs: 240, acceptedPairs: 240, defectivePairs: 0);
+    final c = s.customers.first;
+    final rows = await s.addDispatchBatch(
+      customerId: c.id,
+      tracking: 'T1',
+      date: DateTime.now(),
+      lines: const [
+        DispatchLine(article: 'Ankle', pairs: 120, amount: 1000),
+        DispatchLine(article: 'Lofer', pairs: 60, amount: 500),
+      ],
+    );
+    expect(rows.map((r) => r.invoiceNo).toSet().length, 1);
+    expect(s.invoices.length, 1);
+    expect(s.invoices.first.length, 2);
+    expect(s.stockOf('Ankle'), 420);
+    expect(s.stockOf('Lofer'), 180);
+    // stock is counted across the lines of one invoice: 540 - 120 = 420 left
+    await expectLater(
+      s.addDispatchBatch(customerId: c.id, tracking: '', date: DateTime.now(), lines: const [
+        DispatchLine(article: 'Ankle', pairs: 300, amount: 1),
+        DispatchLine(article: 'Ankle', pairs: 200, amount: 1),
+      ]),
+      throwsA(isA<RuleError>()),
+    );
+    expect(s.stockOf('Ankle'), 420); // nothing saved
   });
 
   test('order partial fulfilment', () async {

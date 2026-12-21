@@ -102,6 +102,7 @@ abstract class Remote {
     required String tracking,
     required DateTime date,
     String? orderId,
+    String? invoiceNo,
   });
 
   Future<void> setBusinessName(String name);

@@ -725,6 +725,7 @@ class AppStore extends ChangeNotifier {
     return candidate;
   }
 
+  /// Dispatches ONE item (kept for convenience; see [addDispatchBatch]).
   Future<Dispatch> addDispatch({
     required String customerId,
     required String article,
@@ -734,57 +735,112 @@ class AppStore extends ChangeNotifier {
     required DateTime date,
     String? orderId,
   }) async {
+    final r = await addDispatchBatch(
+      customerId: customerId,
+      tracking: tracking,
+      date: date,
+      lines: [DispatchLine(article: article, pairs: pairs, amount: amount, orderId: orderId)],
+    );
+    return r.first;
+  }
+
+  /// Dispatches MANY items to one customer on ONE invoice.
+  /// Every item is validated together first (stock and order balance are
+  /// counted across all lines), then saved under a single invoice number.
+  Future<List<Dispatch>> addDispatchBatch({
+    required String customerId,
+    required String tracking,
+    required DateTime date,
+    required List<DispatchLine> lines,
+  }) async {
     final cs = customers.where((e) => e.id == customerId);
     if (cs.isEmpty) throw RuleError('Please select a customer.');
-    if (article.trim().isEmpty) throw RuleError('Please select a product.');
-    if (pairs <= 0) throw RuleError('Dispatch quantity must be greater than zero.');
-    if (amount < 0) throw RuleError('Bill amount cannot be negative.');
-    final available = stockOf(article);
-    if (pairs > available) {
-      throw RuleError('Insufficient stock: only $available pairs of $article available.');
-    }
-    if (orderId != null) {
-      final os = orders.where((o) => o.id == orderId);
-      if (os.isEmpty) throw RuleError('Selected order no longer exists.');
-      final o = os.first;
-      if (normKey(o.article) != normKey(article)) {
-        throw RuleError('Product does not match the selected order.');
+    if (lines.isEmpty) throw RuleError('Add at least one item to the invoice.');
+
+    final stockUsed = <String, int>{};
+    final orderUsed = <String, int>{};
+    for (final l in lines) {
+      if (l.article.trim().isEmpty) throw RuleError('Please select a product.');
+      if (l.pairs <= 0) throw RuleError('Dispatch quantity must be greater than zero.');
+      if (l.amount < 0) throw RuleError('Bill amount cannot be negative.');
+      final k = normKey(l.article);
+      final wanted = (stockUsed[k] ?? 0) + l.pairs;
+      final available = stockOf(l.article);
+      if (wanted > available) {
+        throw RuleError('Insufficient stock: only $available pairs of ${l.article.trim()} available.');
       }
-      if (pairs > remainingForOrder(o)) {
-        throw RuleError('Order only has ${remainingForOrder(o)} pairs remaining.');
+      stockUsed[k] = wanted;
+      final oid = l.orderId;
+      if (oid != null) {
+        final os = orders.where((o) => o.id == oid);
+        if (os.isEmpty) throw RuleError('Selected order no longer exists.');
+        final o = os.first;
+        if (normKey(o.article) != k) throw RuleError('Product does not match the selected order.');
+        final used = (orderUsed[oid] ?? 0) + l.pairs;
+        if (used > remainingForOrder(o)) {
+          throw RuleError('Order only has ${remainingForOrder(o)} pairs remaining.');
+        }
+        orderUsed[oid] = used;
       }
     }
+
     final trk = tracking.trim().isEmpty ? suggestTracking() : tracking.trim();
-    final Dispatch d;
-    if (_remote != null) {
-      // The server re-checks stock + order balance atomically and numbers the invoice.
-      d = await _remote.createDispatch(
-        customerId: customerId,
-        article: article.trim(),
-        pairs: pairs,
-        amount: amount,
-        tracking: trk,
-        date: date,
-        orderId: orderId,
-      );
-    } else {
-      d = Dispatch(
-        id: uid(),
-        invoiceNo: _nextInvoiceNo(date),
-        tracking: trk,
-        date: date,
-        customerId: customerId,
-        customerName: cs.first.name,
-        article: article.trim(),
-        pairs: pairs,
-        amount: amount,
-        orderId: orderId,
-        by: _me,
-      );
+    String? invoice = _remote == null ? _nextInvoiceNo(date) : null;
+    final created = <Dispatch>[];
+    for (final l in lines) {
+      try {
+        final Dispatch d;
+        if (_remote != null) {
+          // The server re-checks stock + order balance atomically; the first
+          // item gets the invoice number, the rest are attached to it.
+          d = await _remote.createDispatch(
+            customerId: customerId,
+            article: l.article.trim(),
+            pairs: l.pairs,
+            amount: l.amount,
+            tracking: trk,
+            date: date,
+            orderId: l.orderId,
+            invoiceNo: invoice,
+          );
+        } else {
+          d = Dispatch(
+            id: uid(),
+            invoiceNo: invoice!,
+            tracking: trk,
+            date: date,
+            customerId: customerId,
+            customerName: cs.first.name,
+            article: l.article.trim(),
+            pairs: l.pairs,
+            amount: l.amount,
+            orderId: l.orderId,
+            by: _me,
+          );
+        }
+        invoice ??= d.invoiceNo;
+        created.add(d);
+      } on RuleError catch (e) {
+        if (created.isEmpty) rethrow;
+        dispatches.insertAll(0, created);
+        _commit('Dispatch ${created.first.invoiceNo}: ${cs.first.name} - ${created.length} item(s)');
+        throw RuleError(
+            'Only ${created.length} of ${lines.length} items were saved on invoice ${created.first.invoiceNo}. ${e.message}');
+      }
     }
-    dispatches.insert(0, d);
-    _commit('Dispatch ${d.invoiceNo}: ${cs.first.name} - ${d.article} $pairs pairs');
-    return d;
+    dispatches.insertAll(0, created);
+    final totalPairs = created.fold(0, (a, d) => a + d.pairs);
+    _commit('Dispatch ${created.first.invoiceNo}: ${cs.first.name} - ${created.length} item(s), $totalPairs pairs');
+    return created;
+  }
+
+  /// Dispatch rows grouped by invoice number (newest invoice first).
+  List<List<Dispatch>> get invoices {
+    final map = <String, List<Dispatch>>{};
+    for (final d in dispatches) {
+      map.putIfAbsent(d.invoiceNo, () => []).add(d);
+    }
+    return map.values.toList();
   }
 }
 

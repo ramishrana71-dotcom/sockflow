@@ -198,7 +198,7 @@ create sequence if not exists public.invoice_seq;
 
 create table if not exists public.dispatches (
   id            uuid primary key default gen_random_uuid(),
-  invoice_no    text not null unique,
+  invoice_no    text not null,   -- NOT unique: one invoice can carry many items
   tracking      text not null default '',
   dispatch_date date not null,
   customer_id   uuid not null references public.customers(id) on delete restrict,
@@ -431,7 +431,8 @@ create or replace function public.create_dispatch(
   p_amount      numeric,
   p_tracking    text,
   p_date        date,
-  p_order_id    uuid default null
+  p_order_id    uuid default null,
+  p_invoice_no  text default null     -- reuse an invoice no. so many items share ONE invoice
 ) returns public.dispatches
 language plpgsql security definer set search_path = public as $$
 declare
@@ -477,7 +478,16 @@ begin
     end if;
   end if;
 
-  v_inv := 'INV-' || to_char(p_date, 'YYYYMMDD') || '-' || lpad(nextval('public.invoice_seq')::text, 4, '0');
+  if nullif(trim(p_invoice_no), '') is not null then
+    -- Adding another item to an existing invoice: it must be this factory's and this customer's.
+    if not exists (select 1 from public.dispatches
+                    where owner_id = v_owner and invoice_no = trim(p_invoice_no) and customer_id = p_customer_id) then
+      raise exception 'Invoice % does not belong to this customer.', p_invoice_no;
+    end if;
+    v_inv := trim(p_invoice_no);
+  else
+    v_inv := 'INV-' || to_char(p_date, 'YYYYMMDD') || '-' || lpad(nextval('public.invoice_seq')::text, 4, '0');
+  end if;
 
   insert into public.dispatches
     (invoice_no, tracking, dispatch_date, customer_id, customer_name, article, pairs, amount, order_id)
@@ -489,8 +499,8 @@ begin
   return v_row;
 end $$;
 
-revoke all on function public.create_dispatch(uuid, text, int, numeric, text, date, uuid) from public;
-grant execute on function public.create_dispatch(uuid, text, int, numeric, text, date, uuid) to authenticated;
+revoke all on function public.create_dispatch(uuid, text, int, numeric, text, date, uuid, text) from public;
+grant execute on function public.create_dispatch(uuid, text, int, numeric, text, date, uuid, text) to authenticated;
 
 -- ---------------------------------------------------------------------- GRANTS
 -- Newer Supabase projects do not give the "authenticated" (logged-in) role any

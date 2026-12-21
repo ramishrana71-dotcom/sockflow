@@ -400,9 +400,13 @@ class SupabaseRemote implements Remote {
     required String tracking,
     required DateTime date,
     String? orderId,
+    String? invoiceNo,
   }) =>
       _run(() async {
         final r = await _c.rpc('create_dispatch', params: {
+          // Only sent when adding to an existing invoice, so a first/single item
+          // still works even on a database that has not been updated yet.
+          if (invoiceNo != null) 'p_invoice_no': invoiceNo,
           'p_customer_id': customerId,
           'p_article': article,
           'p_pairs': pairs,
