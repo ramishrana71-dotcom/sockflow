@@ -699,6 +699,31 @@ class AppStore extends ChangeNotifier {
     _commit('Order: ${c.first.name} - $name $pairs pairs');
   }
 
+  /// Saves SEVERAL articles for one customer in one go (one order row each).
+  /// Everything is validated first so a typo in item 3 saves nothing.
+  Future<void> addOrderBatch({
+    required String customerId,
+    required List<OrderLine> lines,
+  }) async {
+    if (lines.isEmpty) throw RuleError('Add at least one item to the order.');
+    for (final l in lines) {
+      if (l.article.trim().isEmpty) throw RuleError('Product / article is required.');
+      if (l.pairs <= 0) throw RuleError('Order quantity must be greater than zero.');
+      if (l.amount < 0) throw RuleError('Bill amount cannot be negative.');
+    }
+    if (!customers.any((e) => e.id == customerId)) throw RuleError('Please select a customer.');
+    var saved = 0;
+    for (final l in lines) {
+      try {
+        await addOrder(customerId: customerId, article: l.article, pairs: l.pairs, amount: l.amount);
+        saved++;
+      } on RuleError catch (e) {
+        if (saved == 0) rethrow;
+        throw RuleError('Only $saved of ${lines.length} items were saved. ${e.message}');
+      }
+    }
+  }
+
   Future<void> deleteOrder(String id) async {
     final o = orders.firstWhere((e) => e.id == id);
     if (dispatchedForOrder(id) > 0) {

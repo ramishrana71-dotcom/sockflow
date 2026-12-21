@@ -49,6 +49,10 @@ class SupabaseRemote implements Remote {
 
   String _dbMessage(PostgrestException e) {
     final m = e.message;
+    if (m.contains('create_dispatch') && m.contains('schema cache')) {
+      return 'Database update pending: in Supabase open SQL Editor and run '
+          'supabase/update_multi_item_invoice.sql once (then retry).';
+    }
     if (e.code == '23505' && m.contains('profiles_username_unique')) {
       return 'This username is already taken.';
     }

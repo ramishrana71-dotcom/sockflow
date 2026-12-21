@@ -215,13 +215,15 @@ class _DispatchDialogState extends State<DispatchDialog> {
     super.dispose();
   }
 
-  void _addLine() {
+  _Line _newLine() {
     final l = _Line(_nextId++);
     l.qty.addListener(() {
       if (mounted) setState(() {});
     });
-    _lines.add(l);
+    return l;
   }
+
+  void _addLine() => _lines.add(_newLine());
 
   Order? _order(String? id) {
     if (id == null) return null;
@@ -231,6 +233,17 @@ class _DispatchDialogState extends State<DispatchDialog> {
     return null;
   }
 
+  /// Puts [pairs] into the line, in Dozen when it is a whole number of dozens.
+  void _setQty(_Line l, int pairs) {
+    if (pairs % pairsPerDozen == 0) {
+      l.unit = 'Dozen';
+      l.qty.text = trimNum(pairsToDozen(pairs));
+    } else {
+      l.unit = 'Pairs';
+      l.qty.text = '$pairs';
+    }
+  }
+
   void _pickOrder(_Line l, String? id) {
     setState(() {
       l.orderId = id;
@@ -238,10 +251,107 @@ class _DispatchDialogState extends State<DispatchDialog> {
       if (o != null) {
         l.article = o.article;
         final rem = widget.store.remainingForOrder(o);
-        l.qty.text = l.unit == 'Dozen' ? trimNum(pairsToDozen(rem)) : '$rem';
-        l.amount.text = trimNum(o.pairs == 0 ? 0 : o.amount * rem / o.pairs);
+        final avail = (widget.store.stockOf(o.article) - _usedElsewhere(l, o.article)).clamp(0, rem).toInt();
+        final q = avail > 0 ? avail : rem;
+        _setQty(l, q);
+        l.amount.text = trimNum(o.pairs == 0 ? 0 : o.amount * q / o.pairs);
       }
     });
+  }
+
+  /// Fills the invoice with ALL of this customer's pending order items that
+  /// are in stock (as much as stock allows). Editable afterwards.
+  void _loadPending() {
+    final store = widget.store;
+    final cid = _customerId;
+    for (final l in _lines) {
+      l.dispose();
+    }
+    _lines.clear();
+    if (cid != null) {
+      final used = <String, int>{};
+      for (final o in store.openOrdersFor(cid)) {
+        final k = normKey(o.article);
+        final rem = store.remainingForOrder(o);
+        final avail = store.stockOf(o.article) - (used[k] ?? 0);
+        final q = avail < rem ? avail : rem;
+        if (q <= 0) continue;
+        used[k] = (used[k] ?? 0) + q;
+        final l = _newLine();
+        l.article = o.article;
+        l.orderId = o.id;
+        _setQty(l, q);
+        l.amount.text = trimNum(o.pairs == 0 ? 0 : o.amount * q / o.pairs);
+        _lines.add(l);
+      }
+    }
+    if (_lines.isEmpty) _lines.add(_newLine());
+  }
+
+  Widget _pendingBanner(String customerId) {
+    final store = widget.store;
+    final open = store.openOrdersFor(customerId);
+    if (open.isEmpty) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          color: AppColors.muted.withValues(alpha: 0.10),
+        ),
+        child: const Text('No pending order for this customer. Choose items below for a direct dispatch.',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+      );
+    }
+    final used = <String, int>{};
+    final rows = <Widget>[];
+    for (final o in open) {
+      final k = normKey(o.article);
+      final rem = store.remainingForOrder(o);
+      final avail = store.stockOf(o.article) - (used[k] ?? 0);
+      final can = avail < rem ? (avail < 0 ? 0 : avail) : rem;
+      used[k] = (used[k] ?? 0) + can;
+      final Color c = can >= rem ? AppColors.green : (can > 0 ? AppColors.orange : AppColors.red);
+      final String st = can >= rem ? 'Ready' : (can > 0 ? 'Only ${trimNum(pairsToDozen(can))} doz' : 'No stock');
+      rows.add(Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(children: [
+          Expanded(
+            child: Text(
+              '${o.article}\nOrdered: ${trimNum(pairsToDozen(rem))} doz left  -  '
+              'Stock: ${trimNum(pairsToDozen(store.stockOf(o.article)))} doz',
+              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Pill(st, color: c),
+        ]),
+      ));
+    }
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        color: AppColors.blue.withValues(alpha: 0.08),
+        border: Border.all(color: AppColors.blue.withValues(alpha: 0.25)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Pending order of this customer',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+        const SizedBox(height: 4),
+        ...rows,
+        const SizedBox(height: 6),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            icon: const Icon(Icons.auto_fix_high_rounded, size: 18),
+            label: const Text('Fill invoice from order'),
+            onPressed: () => setState(_loadPending),
+          ),
+        ),
+      ]),
+    );
   }
 
   /// Pairs of [article] already used by the OTHER item rows.
@@ -411,7 +521,13 @@ class _DispatchDialogState extends State<DispatchDialog> {
       for (final i in store.stockItems)
         if (i.pairs > 0 || _lines.any((l) => l.article == i.name)) i.name,
     ];
-    final openOrders = _customerId == null ? <Order>[] : store.openOrdersFor(_customerId!);
+    final openOrders = _customerId == null ? <Order>[] : [...store.openOrdersFor(_customerId!)];
+    // Keep an order selectable while a line still points at it, even once it is
+    // fully dispatched (the store refreshes the dialog while it is closing).
+    for (final l in _lines) {
+      final o = _order(l.orderId);
+      if (o != null && !openOrders.any((x) => x.id == o.id)) openOrders.add(o);
+    }
 
     return AlertDialog(
       scrollable: true,
@@ -430,12 +546,14 @@ class _DispatchDialogState extends State<DispatchDialog> {
               items: [for (final c in store.customers) DropdownMenuItem(value: c.id, child: Text(c.name))],
               onChanged: (v) => setState(() {
                 _customerId = v;
-                for (final l in _lines) {
-                  l.orderId = null;
-                }
+                _loadPending();
               }),
               validator: (v) => v == null ? 'Select a customer' : null,
             ),
+            if (_customerId != null) ...[
+              const SizedBox(height: 12),
+              _pendingBanner(_customerId!),
+            ],
             const SizedBox(height: 14),
             TextFormField(
               controller: _tracking,

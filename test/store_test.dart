@@ -113,6 +113,24 @@ void main() {
     expect(s.stockOf('Ankle'), 420); // nothing saved
   });
 
+  test('one order can hold several articles', () async {
+    final s = await seeded();
+    final c = s.customers.first;
+    await s.addOrderBatch(customerId: c.id, lines: const [
+      OrderLine(article: 'Ankle', pairs: 120, amount: 1000),
+      OrderLine(article: 'Lofer', pairs: 240, amount: 2000),
+    ]);
+    expect(s.openOrdersFor(c.id).length, 2);
+    await expectLater(
+      s.addOrderBatch(customerId: c.id, lines: const [
+        OrderLine(article: 'Sports', pairs: 12, amount: 1),
+        OrderLine(article: '', pairs: 12, amount: 1),
+      ]),
+      throwsA(isA<RuleError>()),
+    );
+    expect(s.openOrdersFor(c.id).length, 2); // the bad batch saved nothing
+  });
+
   test('order partial fulfilment', () async {
     final s = await seeded();
     final c = s.customers.first;

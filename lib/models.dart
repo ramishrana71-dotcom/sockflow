@@ -152,8 +152,6 @@ class Production {
 
   Map<String, dynamic> toJson() => {
         'by': by,
-        'by': by,
-        'by': by,
         'id': id,
         'date': date.toIso8601String(),
         'article': article,
@@ -277,6 +275,14 @@ class Dispatch {
         amount: (j['amount'] as num).toDouble(),
         orderId: j['orderId'] as String?,
       );
+}
+
+/// One article on a multi-article order.
+class OrderLine {
+  final String article;
+  final int pairs;
+  final double amount;
+  const OrderLine({required this.article, required this.pairs, required this.amount});
 }
 
 /// One item (product line) on a multi-item invoice.
